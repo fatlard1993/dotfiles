@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly tarball of the Minecraft world, keeping three days
+Description=Hourly restic snapshot of the Minecraft world
 
 [Service]
 Type=oneshot

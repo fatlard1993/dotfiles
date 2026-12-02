@@ -1,8 +1,9 @@
 [Unit]
-Description=Nightly Minecraft world backup
+Description=Hourly Minecraft world backup
 
 [Timer]
-OnCalendar=*-*-* 04:30:00
+# On the half hour, so the 04:30 run is still the snapshot before the 05:00 restart
+OnCalendar=*-*-* *:30:00
 Persistent=true
 
 [Install]

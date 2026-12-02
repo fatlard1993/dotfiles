@@ -59,6 +59,29 @@ ender server offline suite-server > /dev/null || echo "  suite-server would not 
 # supposed to leave a working server alone restarted it instead.
 runningExecStart=$(systemctl --user show minecraft-server.service -p ExecStart --value 2>/dev/null)
 
+if ! command -v restic > /dev/null 2>&1; then
+	echo "Installing restic for the world backups"
+
+	sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq restic > /dev/null \
+		|| echo "  restic would not install, so the world is not being backed up" >&2
+fi
+
+# Made once and never again: a new password would lock out every snapshot taken under the
+# old one. Losing this file loses the backups, so a copy belongs in priv-config.
+resticPassword=$HOME/.config/restic/minecraft.password
+
+if [[ ! -s $resticPassword ]]; then
+	mkdir -p -m 700 ${resticPassword:h}
+	(umask 077 && head -c 32 /dev/urandom | base64 > $resticPassword)
+fi
+
+if command -v restic > /dev/null 2>&1 && [[ ! -f $HOME/backups/restic/config ]]; then
+	echo "Creating the restic repository for the world backups"
+
+	restic init --repo $HOME/backups/restic --password-file $resticPassword > /dev/null \
+		|| echo "  The restic repository could not be created, so the world is not being backed up" >&2
+fi
+
 echo "Linking minecraft server, backup and restart units"
 
 mkdir -p $HOME/.config/systemd/user
@@ -75,7 +98,7 @@ systemctl --user daemon-reload
 ensureLinger
 
 systemctl --user enable --now minecraft-backup.timer > /dev/null 2>&1 \
-	|| echo "  The nightly world backup timer would not enable" >&2
+	|| echo "  The hourly world backup timer would not enable" >&2
 
 systemctl --user enable --now minecraft-restart.timer > /dev/null 2>&1 \
 	|| echo "  The nightly restart timer would not enable, so releases land only when the server restarts" >&2

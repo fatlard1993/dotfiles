@@ -1,38 +1,41 @@
 #!/bin/zsh
-# Nightly tarball of the world, keeping three days. Run from the minecraft-backup timer.
+# Hourly restic snapshot of the world. Run from the minecraft-backup timer.
+#
+# restic, not tarballs: the game compresses each chunk on its own and leaves unchanged ones
+# byte-identical inside their region files, so restic's content-defined chunking stores only
+# what changed. A full tarball cost ~5.8G, and three nights of them was all the disk held.
 #
 # The save is required only when the server is actually running. The one-liner this
 # replaced ran `rcon.py save-all; tar ...` with a semicolon, so a failed save still
 # archived a world mid-write - and making it `&&` instead would have been worse, because a
 # stopped server also fails the rcon call, and a world nobody is writing to is the safest
 # thing there is to archive. So: flush a live server or abort, and trust a stopped one.
+# A live server's saving stays off while restic reads, so no region file changes under it,
+# and comes back on however the script ends.
 
 set -e
 
 serverDir=$HOME/minecraft-server
-backupDir=$HOME/backups
-keep=3
+
+export RESTIC_REPOSITORY=$HOME/backups/restic
+export RESTIC_PASSWORD_FILE=$HOME/.config/restic/minecraft.password
 
 cd $serverDir
 
 if systemctl --user is-active --quiet minecraft-server.service; then
-	python3 rcon.py save-all > /dev/null || {
+	trap 'python3 rcon.py save-on > /dev/null || echo "save-on failed, so the server is not saving the world" >&2' EXIT
+
+	python3 rcon.py save-off 'save-all flush' > /dev/null || {
 		echo "save-all failed on a running server, so the world was not archived mid-write" >&2
 
 		exit 1
 	}
 fi
 
-mkdir -p $backupDir
+restic backup --quiet --tag world world
 
-# Room is made before the new one is written, so the disk never holds more than keep: a
-# week of these once filled it, and a tarball cut short by a full disk is no backup.
-kept=($backupDir/world-*.tar.gz(Nom))
-(( ${#kept} < keep )) || rm -- ${kept[keep,-1]}
-
-archive=$backupDir/world-$(date +%Y%m%d).tar.gz
-partial=$archive.partial
-
-trap 'rm -f -- $partial' EXIT
-tar -czf $partial world
-mv -- $partial $archive
+# Pruning rewrites pack files and takes minutes, so it runs once a day, with the snapshot
+# taken before the nightly restart.
+if [[ $(date +%H) == 04 ]]; then
+	restic forget --quiet --tag world --keep-hourly 48 --keep-daily 14 --keep-weekly 8 --prune
+fi
