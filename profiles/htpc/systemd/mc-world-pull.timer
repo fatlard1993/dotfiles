@@ -1,4 +1,4 @@
-# Sunday morning, after the VPS's nightly 04:30 backup has had time to finish.
+# Sunday morning, clear of the VPS's 04:30 prune, which locks its repository while it runs.
 # Persistent=true catches up a week the box spent off.
 [Unit]
 Description=Weekly pull of the VPS Minecraft world backup

@@ -2,6 +2,13 @@
 
 source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 
+if ! command -v restic > /dev/null 2>&1; then
+	echo "Installing restic for the VPS world backup copy"
+
+	sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq restic > /dev/null \
+		|| echo "  restic would not install, so the VPS world is not being copied here" >&2
+fi
+
 echo "Linking the weekly VPS world backup pull"
 
 mkdir -p $HOME/.config/systemd/user

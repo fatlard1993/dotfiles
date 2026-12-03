@@ -1,32 +1,31 @@
 #!/bin/zsh
-# Weekly copy of the VPS's newest Minecraft world backup, kept here so the world outlives
-# the VPS. Pulled from this side because the VPS cannot reach into the house. Run from the
-# mc-world-pull timer.
+# Weekly copy of the VPS's Minecraft world snapshots into a restic repository of this box's
+# own, kept here so the world outlives the VPS. Pulled from this side because the VPS cannot
+# reach into the house. Run from the mc-world-pull timer.
+#
+# restic copy, not a mirror of the VPS's repository: only snapshots this side lacks cross the
+# network, restic checks what it copies, and this repository keeps its own history, so a
+# damaged or emptied repository on the VPS is not copied over the good one here. Both use the
+# password kept in priv-config, and this one shares the VPS's chunker settings, so the same
+# world data is stored once however many snapshots hold it.
 
 set -e
 
-source=vps:backups
-pulledDir=$HOME/backups/vps-minecraft
-keep=4
+export RESTIC_REPOSITORY=$HOME/backups/vps-minecraft/restic
+export RESTIC_PASSWORD_FILE=$HOME/.priv-config/minecraft/restic-password
+export RESTIC_FROM_REPOSITORY=sftp:vps:backups/restic
+export RESTIC_FROM_PASSWORD_FILE=$RESTIC_PASSWORD_FILE
 
-mkdir -p $pulledDir
+[[ -s $RESTIC_PASSWORD_FILE ]] || { echo "No restic password at $RESTIC_PASSWORD_FILE, so nothing can be copied" >&2; exit 1 }
 
-# The VPS writes world-<date>.tar.gz.partial and renames it once whole, so this glob only
-# ever sees finished archives.
-newest=$(ssh -n -o BatchMode=yes vps 'ls -t backups/world-*.tar.gz | head -n 1')
-name=${newest:t}
+if [[ ! -f $RESTIC_REPOSITORY/config ]]; then
+	mkdir -p ${RESTIC_REPOSITORY:h}
+	restic init --quiet --copy-chunker-params
+fi
 
-[[ -n $name ]] || { echo "The VPS has no world backup to pull" >&2; exit 1 }
-[[ -f $pulledDir/$name ]] && { echo "$name is already here"; exit 0 }
+restic copy --quiet --tag world
 
-partial=$pulledDir/$name.partial
+# Longer than the VPS keeps anything: this copy is the one that has to outlast it.
+restic forget --quiet --tag world --keep-daily 14 --keep-weekly 26 --prune
 
-trap 'rm -f -- $partial' EXIT
-rsync --partial -t vps:$newest $partial
-gzip -t $partial
-mv -- $partial $pulledDir/$name
-
-kept=($pulledDir/world-*.tar.gz(Nom))
-(( ${#kept} <= keep )) || rm -- ${kept[keep+1,-1]}
-
-echo "Pulled $name"
+echo "Copied the VPS world snapshots"

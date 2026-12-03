@@ -1,5 +1,5 @@
 [Unit]
-Description=Weekly copy of the VPS's newest Minecraft world backup, keeping four
+Description=Weekly copy of the VPS's Minecraft world snapshots into a restic repository here
 Wants=network-online.target
 After=network-online.target
 
