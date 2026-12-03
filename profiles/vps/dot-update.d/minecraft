@@ -66,16 +66,31 @@ if ! command -v restic > /dev/null 2>&1; then
 		|| echo "  restic would not install, so the world is not being backed up" >&2
 fi
 
-# Made once and never again: a new password would lock out every snapshot taken under the
-# old one. Losing this file loses the backups, so a copy belongs in priv-config.
+# priv-config's copy is the one that counts: a rebuilt box gets the backup disk back with its
+# snapshots, and only the password they were taken under opens them. So it is restored from
+# there, never replaced, and a new one is made only when there is no repository to lock out.
 resticPassword=$HOME/.config/restic/minecraft.password
+resticPasswordKept=$HOME/.priv-config/minecraft/restic-password
 
 if [[ ! -s $resticPassword ]]; then
 	mkdir -p -m 700 ${resticPassword:h}
-	(umask 077 && head -c 32 /dev/urandom | base64 > $resticPassword)
+
+	if [[ -s $resticPasswordKept ]]; then
+		(umask 077 && cp -- $resticPasswordKept $resticPassword)
+	elif [[ ! -f $HOME/backups/restic/config ]]; then
+		(umask 077 && head -c 32 /dev/urandom | base64 > $resticPassword)
+
+		echo "  A new restic password was made: copy $resticPassword to priv-config's minecraft/restic-password" >&2
+	else
+		echo "  The restic repository has no password here or in priv-config, so its snapshots cannot be read" >&2
+	fi
+elif [[ ! -s $resticPasswordKept ]]; then
+	echo "  priv-config has no copy of the restic password: copy $resticPassword to its minecraft/restic-password" >&2
+elif ! cmp -s $resticPassword $resticPasswordKept; then
+	echo "  The restic password differs from priv-config's copy; neither was changed" >&2
 fi
 
-if command -v restic > /dev/null 2>&1 && [[ ! -f $HOME/backups/restic/config ]]; then
+if command -v restic > /dev/null 2>&1 && [[ -s $resticPassword && ! -f $HOME/backups/restic/config ]]; then
 	echo "Creating the restic repository for the world backups"
 
 	restic init --repo $HOME/backups/restic --password-file $resticPassword > /dev/null \
