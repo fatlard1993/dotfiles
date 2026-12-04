@@ -3,6 +3,7 @@
 #
 #   mc-where          the three groups
 #   mc-where <mod>    just that one
+#   mc-where --packs  each mod against the house server and client packs
 #
 # Derived from each mod's own fabric.mod.json rather than kept as a list. The
 # list this replaces sat in the suite README and had already drifted: two mods
@@ -56,6 +57,47 @@ classify() {
 	else print server-vanilla
 	fi
 }
+
+# --packs: the groups held against the two packs the house actually runs. A pack is a gist edited by
+# hand, and a mod reaches players only by being named in it and having a release for it to follow, so
+# a new mod lands in neither until somebody remembers both. Exit status is the number of misses.
+if [[ ${1:-} == --packs ]]; then
+	source "$HOME/.dotfiles/bin/lib/minecraft" 2>/dev/null
+	packMods() { gh api "gists/${1#gist:}" --jq '.files["ender.pack.json"].content' 2>/dev/null \
+		| jq -r '.mods[] | (if type == "string" then . else .spec end) | select(startswith("gh:fatlard1993/")) | ltrimstr("gh:fatlard1993/")' }
+	typeset -A inServer inClient
+	for m in $(packMods ${mcServerPack:?}); do inServer[$m]=1; done
+	for m in $(packMods ${mcSuitePack:?}); do inClient[$m]=1; done
+	(( ${#inServer} && ${#inClient} )) || { print -u2 "could not read the packs (gh api gists)"; exit 2 }
+
+	misses=0
+	for dir in */; do
+		mod=${dir%/}
+		[[ -f $mod/src/main/resources/fabric.mod.json ]] || continue
+		kind=$(classify $mod)
+		wantServer=0 wantClient=0
+		case $kind in
+			framework|both) wantServer=1 wantClient=1 ;;
+			client)         wantClient=1 ;;
+			*)              wantServer=1 ;;
+		esac
+		problems=()
+		(( wantServer && ! ${+inServer[$mod]} )) && problems+=("not in the server pack")
+		(( wantClient && ! ${+inClient[$mod]} )) && problems+=("not in the client pack")
+		(( ! wantServer && ${+inServer[$mod]} )) && problems+=("in the server pack, but $kind")
+		(( ! wantClient && ${+inClient[$mod]} )) && problems+=("in the client pack, but $kind")
+		if (( ${+inServer[$mod]} || ${+inClient[$mod]} || ${#problems} )); then
+			gh api "repos/fatlard1993/$mod/releases/latest" --jq .tag_name > /dev/null 2>&1 \
+				|| problems+=("no GitHub release for a pack to follow")
+		fi
+		if (( ${#problems} )); then
+			printf '  %-22s %s\n' "$mod" "${(j:; :)problems}"
+			(( misses++ ))
+		fi
+	done
+	(( misses )) || print "every mod is in the pack it belongs in, with a release to follow"
+	exit $misses
+fi
 
 if (( $# )); then
 	for mod in "$@"; do
