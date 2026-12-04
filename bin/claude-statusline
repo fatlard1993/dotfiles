@@ -12,25 +12,43 @@ model=$(printf '%s' "$json" | jq -r '.model.display_name // ""')
 session_name=$(printf '%s' "$json" | jq -r '.session_name // ""')
 agent_name=$(printf '%s' "$json" | jq -r '.agent.name // ""')
 worktree=$(printf '%s' "$json" | jq -r '.workspace.git_worktree // ""')
-# Claude Code reports the model's full window (1M) and a remaining_percentage
-# against it; sessions are capped lower, so measure against the cap instead.
-ctx_limit=${CLAUDE_STATUSLINE_CONTEXT_LIMIT:-400000}
-ctx_remaining=$(printf '%s' "$json" | jq -r --argjson cap "$ctx_limit" '
+# Claude Code reports the model's full window (1M) in context_window_size, but
+# sessions are capped lower per model by a server flag it caches in its config.
+# Measure against that cap; CLAUDE_STATUSLINE_CONTEXT_LIMIT overrides it.
+claude_config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+model_id=$(printf '%s' "$json" | jq -r '.model.id // ""')
+ctx_cap=${CLAUDE_STATUSLINE_CONTEXT_LIMIT:-}
+if [[ -z "$ctx_cap" && -n "$model_id" && -r "$claude_config" ]]; then
+  ctx_cap=$(jq -r --arg id "$model_id" '
+    (.cachedFeatureFlags.tengu_glimmering_blanket.windows // {}) as $caps
+    | ($id | sub("\\[.*\\]$"; "")) as $bare
+    | $caps[$id] // $caps[$bare] // $caps[$bare | sub("-[0-9]{8}$"; "")] // ""
+  ' "$claude_config" 2>/dev/null || true)
+fi
+ctx_remaining=$(printf '%s' "$json" | jq -r --arg cap "$ctx_cap" '
   .context_window as $w
   | if $w == null then ""
     else
-      ([$w.context_window_size // $cap, $cap] | min) as $size
+      ([$w.context_window_size, ($cap | tonumber? // null)] | map(select(. != null and . > 0)) | min) as $size
       | ($w.current_usage
          | if . == null then null
            else (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
            end) as $used
       | ($used // $w.total_input_tokens) as $used
-      | if $used == null then ($w.remaining_percentage // "")
+      | if $used == null or $size == null then ($w.remaining_percentage // "")
         else ([0, 100 - ($used * 100 / $size)] | max)
         end
     end')
-rate_limit=$(printf '%s' "$json" | jq -r '.rate_limits.five_hour.used_percentage // ""')
 
+# The tightest window Claude Code reports: five-hour when there is one, else
+# seven-day, else whatever else it sends. Printed as "<pct> <label>".
+rate_limit=$(printf '%s' "$json" | jq -r '
+  (.rate_limits // {}) as $r
+  | ([["five_hour", "5h"], ["seven_day", "7d"]]
+     + ($r | keys_unsorted | map(select(. != "five_hour" and . != "seven_day")) | map([., .])))
+  | map(select($r[.[0]].used_percentage != null))
+  | first
+  | if . == null then "" else "\($r[.[0]].used_percentage) \(.[1])" end')
 # Hue color from project_dir — matches kitty-bg window tint
 hash=$(printf '%s' "${project_dir:-$HOME}" | cksum | awk '{print $1}')
 idx=$(( hash % 24 ))
@@ -90,6 +108,8 @@ if [[ -n "$ctx_remaining" ]]; then
 fi
 
 # ── Rate limit (only when present and non-trivial)
+rate_limit_label=${rate_limit#* }
+rate_limit=${rate_limit%% *}
 if [[ -n "$rate_limit" ]] && awk "BEGIN{exit !($rate_limit > 10)}"; then
   if awk "BEGIN{exit !($rate_limit >= 80)}"; then
     rl_color='\e[38;2;255;80;80m'
@@ -98,5 +118,5 @@ if [[ -n "$rate_limit" ]] && awk "BEGIN{exit !($rate_limit > 10)}"; then
   else
     rl_color='\e[38;2;150;150;150m'
   fi
-  printf "${sep}${rl_color}%.0f%% limit${reset}" "$rate_limit"
+  printf "${sep}${rl_color}%.0f%% %s limit${reset}" "$rate_limit" "$rate_limit_label"
 fi
