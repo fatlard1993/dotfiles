@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run each mod's client gametest and report a pass/fail tally.
+# Run each mod's gametest (client, or server where that is all a mod has) and report a pass/fail tally.
 #
 #   mc-test                    smoke every mod
 #   mc-test --full             the thorough run, everywhere
@@ -87,8 +87,13 @@ one() {
 	# first pick when the whole box runs short. The server's unit cannot lower its own score, as
 	# a user unit may only raise one. --no-daemon because a client forked by an already-running
 	# daemon lands in that daemon's cgroup, outside these limits.
+	# A mod with only server gametests (area-rewind, server-only and Pandorical-free) has no client
+	# run at all: Loom makes runClientGameTest only when client gametests are enabled, so asking for it
+	# failed the mod on every run without ever starting its test.
+	local task=:runClientGameTest
+	grep -qE 'enableClientGameTests *= *false' "$mod/build.gradle" && task=:runGameTest
 	if (cd "$mod" && timeout 900 systemd-run --user --scope -q -p MemoryHigh=3G -p MemoryMax=5G \
-			choom -n 1000 -- ./gradlew --no-daemon :runClientGameTest -Ptest.level="$level" \
+			choom -n 1000 -- ./gradlew --no-daemon $task -Ptest.level="$level" \
 			--console=plain > "$logs/$mod.log" 2>&1); then
 		echo "PASS  $mod"
 	else
