@@ -3,7 +3,7 @@
 source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 source "$HOME/.dotfiles/bin/lib/minecraft"
 
-# The suite's source, so it can be worked on from here as well as from the dellbook.
+# The suite's source: the suite is developed here, and no other machine keeps checkouts of it.
 # Separate from dot-update.d/minecraft: that one is the house server, and nothing here
 # touches it.
 
@@ -41,6 +41,15 @@ grep -q '^org.gradle.daemon.idletimeout=' $HOME/.gradle/gradle.properties 2>/dev
 }
 
 mcEnsureSuite
+
+# ender-index is developed here beside the suite and the launcher, whose web pages a checkout
+# builds from a clone of it next to its own. Cloned once and then left alone: it is a working tree.
+[[ -d $HOME/Projects/ender-index/.git ]] || {
+	echo "Cloning ender-index"
+
+	git clone -q https://github.com/fatlard1993/ender-index $HOME/Projects/ender-index \
+		|| echo "  Could not clone ender-index" >&2
+}
 
 # The suite is developed here, and the nightly release pushes version bumps to it, so its clones
 # are pulled each morning: forward only, and never over uncommitted work (bin/mc-pull-suite).
