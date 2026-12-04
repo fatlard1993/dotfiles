@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Hold every repo's toolchain pins to one source, and say when they drift.
 #
-#   ./versions.sh          report drift against pandorical
-#   ./versions.sh --all    every repo, drifted or not
-#   ./versions.sh --apply  rewrite the others to match pandorical
+#   mc-versions          report drift against pandorical
+#   mc-versions --all    every repo, drifted or not
+#   mc-versions --apply  rewrite the others to match pandorical
 #
 # Pandorical is the source because it already is one: every mod depends on it,
 # dot-update reads its gradle.properties for the client and server it builds,
@@ -31,11 +31,15 @@ prop() { grep -E "^\s*$2\s*=" "$1/gradle.properties" 2>/dev/null | head -1 | sed
 # spelled it fabric_api_version and sat two Fabric API releases behind while the
 # report said "no drift". Anything else ending in _version is surfaced rather
 # than skipped, and --apply deliberately will not touch it: the fix is to spell
-# it the way the others do, which is a decision, not a substitution.
+# it the way the others do, which is a decision, not a substitution. Only names
+# that could be a toolchain pin count: a mod's own pin on something outside the
+# toolchain (pandorical-geyser's geyser_api_version) is not drift, and reporting
+# it every run taught the report to be skimmed.
 unknown() {
 	grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*_version[[:space:]]*=' "$1/gradle.properties" 2>/dev/null \
 		| tr -d ' \t=' \
 		| grep -vxE 'minecraft_version|loader_version|fabric_version|mod_version' \
+		| grep -iE 'fabric|loader|minecraft|^mc_|loom|java|yarn|mapping' \
 		| tr '\n' ' ' | sed 's/ $//'
 }
 
@@ -96,6 +100,6 @@ done
 
 case "$mode" in
 	--apply) echo "applied $SOURCE's pins to every repo" ;;
-	*) [ "$drift" -eq 0 ] && echo "no drift" || echo "$drift repo(s) adrift - ./versions.sh --apply" ;;
+	*) [ "$drift" -eq 0 ] && echo "no drift" || echo "$drift repo(s) adrift - mc-versions --apply" ;;
 esac
 exit "$drift"
