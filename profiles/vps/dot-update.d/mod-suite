@@ -42,6 +42,20 @@ grep -q '^org.gradle.daemon.idletimeout=' $HOME/.gradle/gradle.properties 2>/dev
 
 mcEnsureSuite
 
+# The suite's pin and the fleet's must agree: bin/lib/minecraft says what every client builds an
+# instance for, pandorical's gradle.properties what the suite is compiled against. They drifted once
+# (pandorical on 26.3, five profiles on 26.3-rc-1) with nothing saying so. The check lived in the
+# dellbook's profile until development moved here, and went with it.
+suiteProps=$HOME/Projects/minecraft/pandorical/gradle.properties
+if [[ -f $suiteProps ]]; then
+	suiteMc=$(grep -oP '(?<=^minecraft_version = ).*' $suiteProps)
+	suiteLoader=$(grep -oP '(?<=^loader_version = ).*' $suiteProps)
+	[[ $suiteMc == $mcSuiteVersion && $suiteLoader == $mcSuiteLoaderVersion ]] || {
+		echo "  The suite builds against $suiteMc (loader $suiteLoader) but the fleet pin is $mcSuiteVersion (loader $mcSuiteLoaderVersion)." >&2
+		echo "  Bump mcSuiteVersion and mcSuiteLoaderVersion in bin/lib/minecraft, or the house cannot join what you build." >&2
+	}
+fi
+
 # ender-index is developed here beside the suite and the launcher, whose web pages a checkout
 # builds from a clone of it next to its own. Cloned once and then left alone: it is a working tree.
 [[ -d $HOME/Projects/ender-index/.git ]] || {
