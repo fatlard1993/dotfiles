@@ -112,10 +112,9 @@ cmd_server() {
 
 # The suite's pin against upstream. Reads pandorical's gradle.properties by
 # default - every other mod in the suite depends on it, so its pin is the
-# suite's real target (the same source profiles/chase_dellbook/dot-update.d/
-# minecraft reads).
+# suite's real target.
 #
-# Advisory only. Nothing here edits a pin: the world and forty jars move
+# Advisory only. Nothing here edits a pin: the world and every jar move
 # with the suite, not with Mojang's release channel.
 cmd_check() {
 	local props=${1:-$HOME/Projects/minecraft/pandorical/gradle.properties}
@@ -136,8 +135,19 @@ cmd_check() {
 		"$newestMc$([[ $pinnedMc != $newestMc ]] && echo '  <- behind')"
 	printf '  %-16s %-22s %s\n' "loader" "$pinnedLoader" \
 		"$newestLoader$([[ $pinnedLoader != $newestLoader ]] && echo '  <- behind')"
-	printf '  %-16s %-22s %s\n' "fabric-api" "$pinnedApi" \
-		"$wantApi$([[ $pinnedApi != $wantApi ]] && echo '  <- wrong build for the pinned snapshot')"
+	# An older build for the same game version is only behind; a build Modrinth files under another
+	# version is the wrong one. The label once called every older 26.3 build wrong, which made a
+	# routine "behind" read as a fault.
+	local apiNote=''
+	if [[ $pinnedApi != $wantApi ]]; then
+		if fetch "$MODRINTH" | jq -e --arg b "$pinnedApi" --arg v "$pinnedMc" \
+				'any(.[]; .version_number == $b and (.game_versions | index($v)))' > /dev/null; then
+			apiNote='  <- behind (an older build for the same version)'
+		else
+			apiNote="  <- wrong build: Modrinth does not file $pinnedApi under $pinnedMc"
+		fi
+	fi
+	printf '  %-16s %-22s %s\n' "fabric-api" "$pinnedApi" "$wantApi$apiNote"
 
 	[[ $pinnedMc == $newestMc && $pinnedLoader == $newestLoader && $pinnedApi == $wantApi ]]
 }
