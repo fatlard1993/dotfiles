@@ -12,7 +12,23 @@ model=$(printf '%s' "$json" | jq -r '.model.display_name // ""')
 session_name=$(printf '%s' "$json" | jq -r '.session_name // ""')
 agent_name=$(printf '%s' "$json" | jq -r '.agent.name // ""')
 worktree=$(printf '%s' "$json" | jq -r '.workspace.git_worktree // ""')
-ctx_remaining=$(printf '%s' "$json" | jq -r 'if .context_window.remaining_percentage != null then .context_window.remaining_percentage else "" end')
+# Claude Code reports the model's full window (1M) and a remaining_percentage
+# against it; sessions are capped lower, so measure against the cap instead.
+ctx_limit=${CLAUDE_STATUSLINE_CONTEXT_LIMIT:-400000}
+ctx_remaining=$(printf '%s' "$json" | jq -r --argjson cap "$ctx_limit" '
+  .context_window as $w
+  | if $w == null then ""
+    else
+      ([$w.context_window_size // $cap, $cap] | min) as $size
+      | ($w.current_usage
+         | if . == null then null
+           else (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
+           end) as $used
+      | ($used // $w.total_input_tokens) as $used
+      | if $used == null then ($w.remaining_percentage // "")
+        else ([0, 100 - ($used * 100 / $size)] | max)
+        end
+    end')
 rate_limit=$(printf '%s' "$json" | jq -r '.rate_limits.five_hour.used_percentage // ""')
 
 # Hue color from project_dir — matches kitty-bg window tint
