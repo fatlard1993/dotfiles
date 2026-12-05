@@ -66,6 +66,7 @@ fi
 SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
 [ -d "$SUITE" ] || { echo "no mod suite at $SUITE" >&2; exit 2; }
 cd "$SUITE" || exit 2
+. "$(dirname "$(readlink -f "$0")")/mc-suite-lock"
 
 HOST=pandorical
 # Out of the shared client; see the top.

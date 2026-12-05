@@ -8,6 +8,7 @@
 # built"): a test run reports a failure that is no failure of the mod's. Run before building a mod.
 # MC_SIBLINGS_SKIP names siblings the caller builds itself. Exit status: siblings that would not build.
 cd "${MC_SUITE:-$HOME/Projects/minecraft}" || exit 1
+. "$(dirname "$(readlink -f "$0")")/mc-suite-lock"
 declare -A seen
 failed=0
 built() { # a jar of this sibling's current version, sources and dev jars aside

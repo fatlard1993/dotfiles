@@ -200,7 +200,23 @@ def suite_errors(log, suite_ids):
 	return found
 
 
+def suite_lock():
+	"""One build of the suite at a time, across sessions: see mc-suite-lock. Held until exit."""
+	if os.environ.get("MC_SUITE_LOCKED"):
+		return
+	import fcntl
+	lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "mc-suite.lock"), "a")
+	try:
+		fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	except BlockingIOError:
+		print("mc-smoke: waiting for another suite build to finish", file=sys.stderr)
+		fcntl.flock(lock, fcntl.LOCK_EX)
+	os.environ["MC_SUITE_LOCKED"] = str(os.getpid())
+	globals()["_suite_lock"] = lock
+
+
 def main():
+	suite_lock()
 	mods = discover()
 	failures = 0
 	if "--static" not in sys.argv:

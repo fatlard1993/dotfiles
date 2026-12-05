@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# One build of the suite at a time, across every session on this box. Every mod builds Pandorical as
+# a subproject in ../pandorical, so two builds at once write one pandorical/build: a game reads a jar
+# the other build is halfway through writing and crashes on "invalid LOC header", which looks like a
+# broken mod and is not one. Two Claude sessions testing side by side did exactly that.
+#
+#   . mc-suite-lock              from a suite script: waits for the lock and holds it until exit
+#   mc-suite-lock <cmd> [args]   runs one command holding it
+#
+# A script run under one already holding it (mc-test calling mc-siblings) takes it as held.
+if [ -z "${MC_SUITE_LOCKED:-}" ]; then
+	exec 9>>"${XDG_RUNTIME_DIR:-/tmp}/mc-suite.lock"
+	if ! flock -n 9; then
+		echo "$(basename "$0"): waiting for another suite build to finish" >&2
+		flock 9
+	fi
+	export MC_SUITE_LOCKED=$$
+fi
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [ $# -gt 0 ]; then exec "$@"; fi
