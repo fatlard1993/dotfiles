@@ -40,6 +40,11 @@ grep -q '^org.gradle.daemon.idletimeout=' $HOME/.gradle/gradle.properties 2>/dev
 	echo 'org.gradle.daemon.idletimeout=1800000' >> $HOME/.gradle/gradle.properties
 }
 
+# One build of the suite at a time, plain ./gradlew included: a build beside a running test rewrites
+# the Pandorical jar its game reads, and the game crashes later looking like a broken mod.
+mkdir -p $HOME/.gradle/init.d
+ln -sf $profilePath/gradle/mc-suite-lock.init.gradle $HOME/.gradle/init.d/
+
 mcEnsureSuite
 
 # The suite's pin and the fleet's must agree: bin/lib/minecraft says what every client builds an

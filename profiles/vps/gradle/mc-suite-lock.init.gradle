@@ -1,0 +1,33 @@
+// One build of the suite at a time, for every gradle run, not only the suite scripts. Every mod builds
+// Pandorical as a subproject in ../pandorical, so a build beside a running test rewrites the jar and
+// classes its game is reading, and the game crashes on "invalid LOC header" later, looking like a
+// broken mod. mc-test, mc-smoke, mc-build and mc-siblings take the lock themselves (bin/mc-suite-lock);
+// this takes the same one for a plain ./gradlew, which once crashed a 36-minute run.
+//
+// Inside a run that holds it (MC_SUITE_LOCKED set) it passes through. The lock is flock(1)'s, held by
+// a child process until the build ends, since a JVM's own file locks are fcntl's and never meet it.
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+
+abstract class McSuiteLock implements BuildService<BuildServiceParameters.None>, AutoCloseable {
+	Process holder
+
+	void close() {
+		if (holder != null) {
+			holder.outputStream.close()
+			holder.waitFor()
+		}
+	}
+}
+
+def suite = new File(System.getenv('MINECRAFT_SUITE') ?: "${System.getProperty('user.home')}/Projects/minecraft").canonicalPath
+def here = gradle.startParameter.currentDir.canonicalPath
+if ((here == suite || here.startsWith(suite + '/')) && !System.getenv('MC_SUITE_LOCKED')) {
+	def lock = System.getenv('MC_SUITE_LOCK_FILE') ?: "${System.getenv('XDG_RUNTIME_DIR') ?: '/tmp'}/mc-suite.lock"
+	if (new ProcessBuilder('flock', '-n', lock, 'true').start().waitFor() != 0) {
+		println "mc-suite-lock: waiting for another suite build to finish (one at a time: see mc-suite-lock)"
+	}
+	def holder = new ProcessBuilder('flock', lock, 'sh', '-c', 'echo held; exec cat > /dev/null').start()
+	holder.inputStream.newReader().readLine()
+	gradle.sharedServices.registerIfAbsent('mcSuiteLock', McSuiteLock) {}.get().holder = holder
+}
