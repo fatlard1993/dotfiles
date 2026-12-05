@@ -1,25 +1,61 @@
 #!/usr/bin/env bash
-# Run each mod's gametest (client, or server where that is all a mod has) and report a pass/fail tally.
+# Run the suite's gametests and report a pass/fail tally, one line per mod.
 #
-#   mc-test                    smoke every mod
-#   mc-test --full             the thorough run, everywhere
-#   mc-test particle-emote     one mod
-#   mc-test -j 3               three at a time, if you know what you are doing (see below)
+#   mc-test                    every mod's tests in one client (smoke level), then anything that
+#                              failed there run again on its own
+#   mc-test --full             the thorough run, the same way
+#   mc-test a b c              those mods' tests together in one client, and those with server
+#                              tests together in one server (one mod: just its own run)
+#   mc-test --each             today's way: one client per mod
+#   mc-test -j 2               two per-mod runs at a time (default 1)
 #
 # Exit status is the number of failed mods (0 = all green).
 #
-# A gametest launches a whole Minecraft client, and almost all of the minute it takes is that
-# launch rather than the mod's own checks. Sixty-nine of them is over an hour.
+# Why one client. A gametest run is about 45 seconds of overhead before its first test: a Gradle
+# start (13-30s) and a client launch (~25s). Ninety-six of them is over an hour of nothing but
+# that. So the default run loads every mod, and every mod's tests, into one client, hosted by
+# Pandorical's own runClientGameTest: each mod's jar and a jar of its gametest classes go in a
+# folder passed as fabric.addMods (as mc-smoke loads its mods), and Fabric runs every
+# fabric-client-gametest entrypoint it finds. It is also the way the house runs them, so a clash
+# between two mods fails here and nowhere else.
 #
-# It runs one at a time anyway, because they cannot safely share. Every mod here includes Pandorical
-# as a Gradle subproject pointed at the same directory, so two mods testing at once are two Gradle
-# builds writing one pandorical/build: the second client reads a jar the first is halfway through
-# writing and dies on "ZipFile invalid LOC header", which looks like a broken mod and is not one.
-# Building everything serially first does not help - the run tasks rewrite it again - and excluding
-# Pandorical's tasks breaks the run outright. Both were tried.
+# Telling who failed. Fabric runs the tests one after another and stops at the first that throws.
+# Its log names the failure with a stack trace, and the frame that called runTest is the failing
+# test's class, which is mapped back to the mod whose gametest manifest lists it. Which mods had
+# already passed is the other half: each packed gametest jar has Pandorical's Mark put at the head
+# of its test list, which logs "[mc-test] begin <test mod>", so every mod marked before the last
+# mark finished green. The run is then repeated for the mods that never ran, with Fabric's own
+# filter (fabric.client.gametest.modid) and the same mods loaded, until one gets to the end.
 #
-# Real parallelism needs one Gradle build that knows about all of them, which is a composite build
-# and a bigger change than this script. -j is left here for the day that exists.
+# Every mod that failed in the shared client is run again alone. Failing alone too is its own bug;
+# passing alone is a clash with something else in the client, which is still a failure - the house
+# runs them together - but a different one to go and look for.
+#
+# Server gametests. A mod whose test manifest lists "fabric-gametest" tests runs them on a headless
+# server, not in the client (any "fabric-client-gametest" it lists beside them are its pictures,
+# which this never runs). They share one server the way the rest share a client: each guest's jar
+# and a jar of its test classes go in a folder passed as fabric.addMods to one server mod's own
+# runGameTest, the host. A server, unlike the client, runs every test whatever fails and names each
+# in a JUnit-style report (fabric-api.gametest.report-file), so whose test failed is read from that,
+# in one round. A mod that fails there runs alone after, as in the client.
+#
+# Some mods always run alone: server-issues, which reads a test game's unclean exit as a crash and
+# opens a session for the maintainers (mc-smoke keeps it out for the same reason); a server mod
+# whose tests need libraries of their own (gametestImplementation and the like in its build.gradle,
+# as pandorical-geyser's Geyser API), which the shared server has no way to load; a client mod
+# whose jar says environment "server", which a client never loads; and anything whose jars cannot
+# be found or packed.
+#
+# Gradle daemons: none. A client is forked by whichever Gradle runs the build, and lands in that
+# process's cgroup, not the fenced scope the call was started in. With daemons, Gradle hands a build
+# to any idle compatible daemon on the box - one another build started unfenced hours ago, say - and
+# the client went unfenced with it: on 2026-12-04 a suite run's clients ran in such a daemon's
+# cgroup, outside every limit below, until the box ran out of memory. A -D marker in the JVM
+# arguments does not keep daemons apart (Gradle reused an unmarked one regardless). --no-daemon
+# starts Gradle as a child of the call, inside the scope, and gone when the build is: the fence
+# holds for both it and its client, and nothing is left idle holding a gigabyte afterwards. The cost
+# is a cold Gradle per call, a few seconds, which the build phase's skipping of unchanged mods
+# keeps small.
 set -uo pipefail
 
 # The client needs a display to open, so on a headless box (the vps) the run gets a virtual one.
@@ -31,12 +67,18 @@ SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
 [ -d "$SUITE" ] || { echo "no mod suite at $SUITE" >&2; exit 2; }
 cd "$SUITE" || exit 2
 
+HOST=pandorical
+# Out of the shared client; see the top.
+KEPT_OUT=" server-issues "
+
 level=smoke
 jobs=1
+each=0
 targets=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--full) level=full; shift ;;
+		--each) each=1; shift ;;
 		-j) jobs="$2"; shift 2 ;;
 		-*) echo "unknown option $1" >&2; exit 2 ;;
 		*) targets+=("$1"); shift ;;
@@ -50,82 +92,637 @@ if [[ ${#targets[@]} -eq 0 ]]; then
 	done | sort)
 fi
 
-logs=$(mktemp -d)
-trap 'rm -rf "$logs"' EXIT
-
-if [[ "$jobs" -gt 1 ]]; then
-	echo "warning: -j above 1 can fail on mods that share the Pandorical subproject" >&2
+# Two per-mod runs at once are safe only once Pandorical's jars stop being rewritten by every build
+# that includes it (the upToDateWhen { false } that dependent.gradle used to need): with it, a
+# second client reads a jar the first build is halfway through writing, "ZipFile invalid LOC
+# header". So the old build gets the old limit.
+if [[ "$jobs" -gt 1 ]] && grep -qE '^[^/]*upToDateWhen *\{ *false *\}' "$HOST/build.gradle"; then
+	echo "warning: $HOST still rewrites its jars on every build; per-mod runs go one at a time" >&2
+	jobs=1
 fi
-echo "Testing ${#targets[@]} mod(s) at level $level, $jobs at a time"
 
-# Built one at a time before any client starts. Nearly every mod here has Pandorical as a
-# subproject, so parallel builds all write pandorical/build at once and tear each other's output in
-# half: the first parallel run died on "Failed to load class file for ... IMutableSlot", which is a
-# half-written class and not a bug in anything. Once everything is up to date the parallel runs
-# only read.
-echo "Building ${#targets[@]} mod(s) first, one at a time"
-for mod in "${targets[@]}"; do
-	# build, not gametestClasses: the run needs every mod on its classpath as a remapped jar, and
-	# Pandorical's jar is the one nearly all of these share. Compiling classes alone left the jars
-	# to be built by whichever parallel client got there first, which is the same collision one
-	# step later.
-	if ! (cd "$mod" && ./gradlew build -q --console=plain > "$logs/$mod.build" 2>&1); then
-		echo "FAIL  $mod (did not compile)"
-		tail -5 "$logs/$mod.build" | sed 's/^/      /'
-		exit 1
+# The game's heap: one mod's run takes Pandorical's default (gametest.gradle), the shared client
+# and server, every mod at once, this.
+SHARED_HEAP="${MC_TEST_SHARED_HEAP:-2560m}"
+
+RUN_ID="$$-$(date +%s)"
+MARKER="-Dmc.test.fence=$RUN_ID"
+logs=$(mktemp -d)
+cleanup() {
+	# Anything of this run's still going, by the marker in its Gradle's arguments.
+	pkill -f -- "$MARKER" 2> /dev/null
+	rm -rf "$logs"
+}
+trap cleanup EXIT
+
+# Every Gradle call, fenced. The vps runs the live server beside this, and a client plus its Gradle
+# took enough RAM that the kernel OOM-killed the server instead. Past MemoryHigh the scope is pushed
+# into swap, past MemoryMax it is killed, OOM score 1000 makes it the first pick when the whole box
+# runs short (the server's unit cannot lower its own score; a user unit may only raise one), and
+# CPUWeight 10 against everyone else's 100 keeps a client at full tilt from taking the server seconds
+# behind on every tick. Gradle and the game it forks both run inside it; see the top.
+gradle() {
+	local dir="$1"; shift
+	local jvm
+	jvm=$(sed -nE 's/^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=[[:space:]]*//p' "$dir/gradle.properties" 2> /dev/null | tail -1)
+	# GRADLE_TIMEOUT, not `timeout ... gradle`: timeout runs programs, and this is a function.
+	(cd "$dir" && timeout "${GRADLE_TIMEOUT:-0}" systemd-run --user --scope -q -p MemoryHigh=3G -p MemoryMax=5G -p CPUWeight=10 \
+		choom -n 1000 -- ./gradlew --no-daemon "-Dorg.gradle.jvmargs=${jvm:--Xmx1G} $MARKER" --console=plain "$@")
+}
+
+# The lines of a client log that say why it failed. Every client on this box logs the same
+# harmless exceptions on the way up (no GLX visual for the first backend tried, no text-to-speech
+# library, no Realms or Mojang login), so those are left out or they are all a report shows.
+cause() {
+	grep -E "AssertionError|Exception|has crashed|Client gametests failed|^Timed out" "$1" 2> /dev/null |
+		grep -vE "GLX visual|BackendCreation|flite|Narrator|authlib|Realms|SignedJWT|MinecraftClientHttp" |
+		head -3
+}
+
+# The build, before any client starts, so every run task after it finds everything up to date and
+# only reads.
+#
+# Order: a mod's build reads its siblings' jars (../<sibling>/ in its build files), so it waits for
+# them, and Pandorical, which nearly every build includes as a subproject, goes first and alone.
+# The rest go in waves - a wave is every mod whose siblings are all built - with MC_TEST_BUILD_JOBS
+# (default 2) side by side. That is safe now that Pandorical's jars stay put once built (see
+# pandorical/build.gradle): a build that only reads pandorical/build no longer rewrites it under
+# another.
+#
+# Skipping: each build leaves build/mc-test.stamp, a hash of everything it was built from - its
+# src/, build files and gradle.properties, and the stamps of whatever it reads - and a mod whose
+# stamp still matches, with its jar in place, is not built again. So a run after a run pays nothing
+# here, and a change to Pandorical still rebuilds every mod that reads it.
+#
+# assemble, not build: the runs need the jars and the compiled tests, not each mod's JUnit tests
+# and checks, which mc-build still runs. gametestClasses because a build that sets its tests up
+# itself does not always compile them in assemble.
+#
+# MC_TEST_CC=1 adds Gradle's configuration cache, off until it measures faster with Loom.
+siblings_of() {
+	local mod="$1"
+	grep -ohE '\.\./[a-z0-9-]+/' "$mod/build.gradle" "$mod/settings.gradle" 2> /dev/null |
+		sed -E 's#\.\./([a-z0-9-]+)/#\1#' | sort -u |
+		while read -r other; do
+			[[ "$other" != "$mod" && -x "$other/gradlew" ]] && echo "$other"
+		done
+}
+
+stamp_of() {
+	# The hash of a mod's own inputs and its siblings' stamps; prints nothing if a sibling has none.
+	local mod="$1"; shift
+	python3 -I - "$SUITE/$mod" "$@" <<'PY'
+import hashlib, pathlib, sys
+mod = pathlib.Path(sys.argv[1])
+h = hashlib.sha256()
+for other in sys.argv[2:]:
+	stamp = mod.parent / other / "build/mc-test.stamp"
+	if not stamp.exists():
+		sys.exit()
+	h.update(other.encode() + b"\0" + stamp.read_bytes())
+files = [mod / n for n in ("build.gradle", "settings.gradle", "gradle.properties") if (mod / n).exists()]
+files += [p for p in (mod / "src").rglob("*") if p.is_file()] if (mod / "src").is_dir() else []
+for f in sorted(files):
+	h.update(str(f.relative_to(mod)).encode() + b"\0" + f.read_bytes() + b"\0")
+print(h.hexdigest())
+PY
+}
+
+build_one() {
+	local mod="$1"
+	local -a sibs
+	mapfile -t sibs < <(siblings_of "$mod")
+	[[ "$mod" != "$HOST" && -x "$HOST/gradlew" && " ${sibs[*]} " != *" $HOST "* ]] && sibs+=("$HOST")
+	local want
+	want=$(stamp_of "$mod" "${sibs[@]}")
+	if [[ -n "$want" && -f "$mod/build/mc-test.stamp" && "$(cat "$mod/build/mc-test.stamp")" == "$want" ]] &&
+		compgen -G "$mod/build/libs/*.jar" > /dev/null; then
+		echo "$mod" >> "$logs/.skipped"
+		return 0
 	fi
-done
-
-one() {
-	local mod="$1" level="$2" logs="$3"
-	# :runClientGameTest, not the bare name: Pandorical is a subproject of most of these, and the
-	# bare name matches the task in every project in the build.
-	#
-	# The vps runs the live server beside this, and a client plus its Gradle took enough RAM that
-	# the kernel OOM-killed the server instead. So the run gets its own cgroup: past MemoryHigh it
-	# is pushed into swap, past MemoryMax it is killed, and its OOM score of 1000 makes it the
-	# first pick when the whole box runs short. The server's unit cannot lower its own score, as
-	# a user unit may only raise one. CPUWeight=10 against everyone else's default 100: a client
-	# at full tilt took the server 2-18 seconds behind on every tick it shared the cores, and at
-	# this weight the server gets ten shares to its one while the test still has whatever is
-	# idle. --no-daemon because a client forked by an already-running daemon lands in that
-	# daemon's cgroup, outside these limits.
-	# A mod with only server gametests (area-rewind, server-only and Pandorical-free) has no client
-	# run at all: Loom makes runClientGameTest only when client gametests are enabled, so asking for it
-	# failed the mod on every run without ever starting its test.
-	local task=:runClientGameTest
-	grep -qE 'enableClientGameTests *= *false' "$mod/build.gradle" && task=:runGameTest
-	if (cd "$mod" && timeout 900 systemd-run --user --scope -q -p MemoryHigh=3G -p MemoryMax=5G -p CPUWeight=10 \
-			choom -n 1000 -- ./gradlew --no-daemon $task -Ptest.level="$level" \
-			--console=plain > "$logs/$mod.log" 2>&1); then
-		echo "PASS  $mod"
+	if gradle "$mod" -q ${MC_TEST_CC:+--configuration-cache} assemble gametestClasses > "$logs/$mod.build" 2>&1; then
+		# Read again after the build: generated sources may have moved under src/.
+		want=$(stamp_of "$mod" "${sibs[@]}")
+		[[ -n "$want" ]] && printf '%s' "$want" > "$mod/build/mc-test.stamp"
 	else
-		echo "FAIL  $mod"
+		rm -f "$mod/build/mc-test.stamp"
+		touch "$logs/$mod.failed"
 	fi
 }
-export -f one
 
-# xvfb per job, so several clients can hold a window at once without fighting over one display.
-printf '%s\n' "${targets[@]}" |
-	xargs -P "$jobs" -I{} bash -c 'one "$@"' _ {} "$level" "$logs" |
-	tee "$logs/.tally"
+builds=("${targets[@]}")
+[[ " ${targets[*]} " == *" $HOST "* ]] || builds=("$HOST" "${targets[@]}")
+build_jobs="${MC_TEST_BUILD_JOBS:-2}"
+: > "$logs/.skipped"
+echo "Building ${#builds[@]} mod(s) first, $build_jobs at a time, skipping any unchanged since its last build"
+build_started=$SECONDS
 
-# grep -c prints its count and still exits non-zero when that count is nought, so a `|| echo 0`
-# here appends a second nought and every sum after it is a syntax error.
-pass=$(grep -c '^PASS' "$logs/.tally" 2>/dev/null); pass=${pass:-0}
-fail=$(grep -c '^FAIL' "$logs/.tally" 2>/dev/null); fail=${fail:-0}
+declare -A built=()
+build_one "$HOST"; built[$HOST]=1
+pending=()
+for mod in "${builds[@]}"; do [[ "$mod" != "$HOST" ]] && pending+=("$mod"); done
+while ((${#pending[@]} > 0)); do
+	wave=(); later=()
+	for mod in "${pending[@]}"; do
+		ready=1
+		while read -r other; do
+			# A sibling outside this run counts as built: its jar is whatever is on disk.
+			[[ " ${builds[*]} " == *" $other "* && -z "${built[$other]:-}" ]] && ready=0
+		done < <(siblings_of "$mod")
+		if ((ready)); then wave+=("$mod"); else later+=("$mod"); fi
+	done
+	# A cycle in the siblings would never come ready; build what is left in one last wave.
+	((${#wave[@]} == 0)) && { wave=("${later[@]}"); later=(); }
+	for mod in "${wave[@]}"; do
+		build_one "$mod" &
+		while (($(jobs -rp | wc -l) >= build_jobs)); do wait -n; done
+	done
+	wait
+	for mod in "${wave[@]}"; do built[$mod]=1; done
+	pending=("${later[@]}")
+done
+
+failed_builds=()
+for mod in "${builds[@]}"; do [[ -f "$logs/$mod.failed" ]] && failed_builds+=("$mod"); done
+echo "Built in $((SECONDS - build_started))s; $(wc -l < "$logs/.skipped") unchanged and skipped"
+if ((${#failed_builds[@]} > 0)); then
+	for mod in "${failed_builds[@]}"; do
+		echo "FAIL  $mod (did not compile)"
+		# The error itself, not Gradle's footer: the compiler's lines and what went wrong, kept too.
+		{ grep -E 'error:|What went wrong' -A3 "$logs/$mod.build" | head -20; } | sed 's/^/      /'
+		cp "$logs/$mod.build" "${TMPDIR:-/tmp}/mc-test-$mod.build.log" 2> /dev/null &&
+			echo "      whole log: ${TMPDIR:-/tmp}/mc-test-$mod.build.log"
+	done
+	exit 1
+fi
+
+declare -A result=()   # mod -> PASS / FAIL / CLASH
+declare -A note=()     # mod -> where it passed or what failed
+alone=()               # mods for the per-mod phase
+suspects=()            # mods that failed in the shared client
+
+# What one mod's gametest jar should hold, and whether it can go in the shared client. Prints
+# "ok <gametest mod id> <main jar>" or "alone <why>".
+inspect() {
+	python3 -I - "$SUITE/$1" <<'PY'
+import json, pathlib, re, sys
+mod = pathlib.Path(sys.argv[1])
+props = (mod / "gradle.properties").read_text()
+version = re.search(r"^\s*mod_version\s*=\s*(\S+)", props, re.M)
+if not version:
+	print("alone no mod_version in gradle.properties"); sys.exit()
+# By the version it declares, never the newest file: Gradle leaves old jars in build/libs.
+skip = ("-sources.jar", "-dev.jar", "-javadoc.jar", "-testsupport.jar")
+jars = [p for p in (mod / "build/libs").glob(f"*-{version.group(1)}.jar") if not p.name.endswith(skip)]
+if len(jars) != 1:
+	print(f"alone {len(jars)} jars for version {version.group(1)} in build/libs"); sys.exit()
+import zipfile
+with zipfile.ZipFile(jars[0]) as zf:
+	manifest = json.loads(zf.read("fabric.mod.json"))
+if manifest.get("environment", "*") == "server":
+	print("alone environment server: a client never loads it"); sys.exit()
+test = mod / "build/resources/gametest/fabric.mod.json"
+if not test.exists() or not (mod / "build/classes/java/gametest").is_dir():
+	print("alone no built gametest source set"); sys.exit()
+print("ok", json.loads(test.read_text())["id"], jars[0])
+PY
+}
+
+# A jar of one mod's compiled tests. With Pandorical's Guard ($4 = 1) its tests are listed in
+# mc-test-guarded.txt and Guard takes their place, so a test that throws is logged and the run goes
+# on; without it (an older Pandorical) Mark goes at the head of the list ($3 = 1), as before.
+pack() {
+	python3 -I - "$SUITE/$1" "$2" "$3" "${4:-0}" <<'PY'
+import json, pathlib, sys, zipfile
+mod, out, mark, guard = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1"
+roots = [mod / "build/classes/java/gametest", mod / "build/resources/gametest"]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+	for root in roots:
+		for path in sorted(root.rglob("*")):
+			if path.is_file() and path.relative_to(root).as_posix() != "fabric.mod.json":
+				zf.write(path, path.relative_to(root).as_posix())
+	manifest = json.loads((roots[1] / "fabric.mod.json").read_text())
+	tests = manifest.setdefault("entrypoints", {}).setdefault("fabric-client-gametest", [])
+	if guard:
+		# A method or field reference ("Class::member") cannot be made by name; it stays Fabric's.
+		plain = [t for t in tests if "::" not in t]
+		zf.writestr("mc-test-guarded.txt", "\n".join(plain) + "\n")
+		tests[:] = ["justfatlard.pandorical.gametest.Guard"] + [t for t in tests if "::" in t]
+	elif mark:
+		tests.insert(0, "justfatlard.pandorical.gametest.Mark")
+	zf.writestr("fabric.mod.json", json.dumps(manifest, indent="\t"))
+PY
+}
+
+# Who failed, from the shared client's log. Reads the class -> test mod map from $1 and the log
+# from $2; prints "passed <id>..." and then "culprit <id>" or "culprit ?".
+verdict() {
+	python3 -I - "$1" "$2" <<'PY'
+import re, sys
+owner = dict(line.split() for line in open(sys.argv[1]) if line.strip())
+try:
+	log = open(sys.argv[2], errors="replace").read().splitlines()
+except OSError:
+	log = []
+marks = [m.group(1) for line in log if (m := re.search(r"\[mc-test\] begin (\S+)", line))]
+ends = [m.group(1) for line in log if (m := re.search(r"\[mc-test\] end (\S+)", line))]
+fails = sorted({m.group(1) for line in log if (m := re.search(r"\[mc-test\] fail (\S+)", line))})
+if ends or fails:
+	# Guarded: every mod says whether it got to its end and which of its tests threw. A mod begun
+	# and never ended was running when the client crashed or hung.
+	print("passed", *[e for e in ends if e not in fails])
+	print("failed", *fails)
+	unfinished = [b for b in marks if b not in ends]
+	print("culprit", unfinished[-1] if unfinished else "-")
+	sys.exit()
+culprit = None
+for i, line in enumerate(log):
+	# A test that left the client in the wrong state is named in Fabric's own message.
+	m = re.search(r"Client gametest (\S+) (?:finished while|did not finish)", line)
+	if m:
+		culprit = owner.get(m.group(1).split("::")[0])
+		break
+	if "Client gametests failed with an exception" in line:
+		# The frame that called runTest, the last test frame before Fabric's runner.
+		for frame in log[i + 1:i + 200]:
+			if "FabricClientGameTestRunner" in frame:
+				break
+			t = re.search(r"at (?:\S+//)?([\w.$]+)\.runTest\(", frame)
+			if t and t.group(1).split("$")[0] in owner:
+				culprit = owner[t.group(1).split("$")[0]]
+		break
+if culprit is None:
+	# A mixin that would not apply names its mod, as does a test mod Fabric could not find to
+	# filter on; otherwise a crash or a hang is blamed on whichever mod's tests were running.
+	for line in log:
+		m = re.search(r"Mixin apply for mod (\S+) failed", line)
+		if m:
+			culprit = "main:" + m.group(1)
+			break
+		m = re.search(r"Mod ID (\S+) specified in game test filter", line)
+		if m:
+			culprit = m.group(1)
+			break
+if culprit is None and marks:
+	culprit = marks[-1]
+# Everything marked before the culprit's own mark got to the end of its tests.
+done = marks[:marks.index(culprit)] if culprit in marks else marks[:-1]
+print("passed", *done)
+print("culprit", culprit or "?")
+PY
+}
+
+shared() {
+	local -a mods=("$@")
+	local dir="$logs/mods" map="$logs/owners" ids=() mark=0
+	rm -rf "$dir"; mkdir -p "$dir"; : > "$map"
+	[[ -f "$SUITE/$HOST/build/classes/java/main/justfatlard/pandorical/gametest/Mark.class" ]] && mark=1
+	((mark)) || echo "warning: $HOST has no gametest Mark; a failure will send every mod that had not finished to run alone" >&2
+	local guard=0
+	[[ -f "$SUITE/$HOST/build/classes/java/client/justfatlard/pandorical/gametest/Guard.class" ]] && guard=1
+	((guard)) || echo "warning: $HOST has no gametest Guard; each failure costs a fresh client" >&2
+	declare -gA test_of=() mod_of_test=() mod_of_id=() jar_of=()
+	local mod verdict id jar
+	for mod in "${mods[@]}"; do
+		read -r verdict id jar < <(inspect "$mod")
+		if [[ "$verdict" != ok ]]; then
+			echo "      $mod runs alone: $id $jar"
+			alone+=("$mod")
+			continue
+		fi
+		test_of[$mod]=$id; mod_of_test[$id]=$mod; jar_of[$mod]=$(basename "$jar")
+		mod_of_id[$(python3 -I -c 'import json,sys,zipfile;print(json.loads(zipfile.ZipFile(sys.argv[1]).read("fabric.mod.json"))["id"])' "$jar")]=$mod
+		ids+=("$id")
+		python3 -I -c 'import json,sys
+for e in json.load(open(sys.argv[1])).get("entrypoints",{}).get("fabric-client-gametest",[]): print(e.split("::")[0], sys.argv[2])' \
+			"$SUITE/$mod/build/resources/gametest/fabric.mod.json" "$id" >> "$map"
+		# The host's own tests are on its classpath already, and Pandorical itself with them.
+		[[ "$mod" == "$HOST" ]] && continue
+		cp "$jar" "$dir/" && pack "$mod" "$dir/$mod-gametest.jar" "$mark" "$guard" || { alone+=("$mod"); unset 'test_of[$mod]'; }
+	done
+
+	local -a left=()
+	for mod in "${mods[@]}"; do [[ -n "${test_of[$mod]:-}" ]] && left+=("$mod"); done
+	local round=0 log="$SUITE/$HOST/build/run/clientGameTest/logs/latest.log"
+	while ((${#left[@]} > 0 && round < 12)); do
+		round=$((round + 1))
+		local only=() m
+		for m in "${left[@]}"; do only+=("${test_of[$m]}"); done
+		echo "Shared client, round $round: ${#left[@]} mod(s) at level $level"
+		# A run that dies before the game starts must not be judged by the last run's log.
+		rm -f "$log"
+		# Two minutes a mod, but never under fifteen: pvp-dimensions' full tests alone take thirteen
+		# on a quiet box, and a round of two that ran out at nine minutes looked like a hang.
+		local limit=$((300 + 120 * ${#left[@]}))
+		((limit < 900)) && limit=900
+		if GRADLE_TIMEOUT="$limit" gradle "$HOST" :runClientGameTest -Ptest.level="$level" -Ptest.heap="$SHARED_HEAP" \
+				-Ptest.addMods="$dir" -Ptest.only="$(IFS=,; echo "${only[*]}")" > "$logs/shared.$round.log" 2>&1; then
+			cp "$log" "$logs/shared.$round.game.log" 2> /dev/null
+			# Guarded tests that threw still let the run finish green; their fail lines say who.
+			local failed=()
+			while read -r kind rest; do
+				[[ "$kind" == failed ]] && read -ra failed <<< "$rest"
+			done < <(verdict "$map" "$log")
+			for m in "${left[@]}"; do
+				if [[ " ${failed[*]} " == *" ${test_of[$m]} "* ]]; then
+					echo "      $m failed in the shared client; it runs alone after"
+					suspects+=("$m")
+				else
+					result[$m]=PASS; note[$m]="in the shared client"; echo "PASS  $m"
+				fi
+			done
+			return
+		fi
+		cp "$log" "$logs/shared.$round.game.log" 2> /dev/null
+		local passed=() failed=() culprit="?"
+		while read -r kind rest; do
+			case "$kind" in
+				passed) read -ra passed <<< "$rest" ;;
+				failed) read -ra failed <<< "$rest" ;;
+				culprit) culprit="$rest" ;;
+			esac
+		done < <(verdict "$map" "$log")
+		for p in "${failed[@]}"; do
+			m="${mod_of_test[$p]:-}"
+			[[ -n "$m" ]] && { echo "      $m failed in the shared client; it runs alone after"; suspects+=("$m"); result[$m]=SUSPECT; }
+		done
+		local p
+		for p in "${passed[@]}"; do
+			m="${mod_of_test[$p]:-}"
+			[[ -n "$m" ]] && { result[$m]=PASS; note[$m]="in the shared client"; echo "PASS  $m"; }
+		done
+		local blamed=""
+		case "$culprit" in
+			main:*) blamed="${mod_of_id[${culprit#main:}]:-}" ;;
+			"?") ;;
+			-) blamed="-" ;;
+			*) blamed="${mod_of_test[$culprit]:-}" ;;
+		esac
+		local next=()
+		for m in "${left[@]}"; do
+			[[ -n "${result[$m]:-}" || "$m" == "$blamed" ]] && continue
+			next+=("$m")
+		done
+		if [[ "$blamed" == - ]]; then
+			# Every mod it began got to its end, yet the client failed: Fabric's own check after a
+			# test, or a crash between mods. Whatever had not begun gets another round.
+			((${#next[@]} == 0)) && return
+			left=("${next[@]}")
+			continue
+		fi
+		if [[ -z "$blamed" ]]; then
+			echo "      the shared client failed and the log does not say whose test it was; the rest run alone"
+			cause "$logs/shared.$round.game.log" | sed 's/^/      /'
+			suspects+=("${next[@]}")
+			return
+		fi
+		echo "      $blamed failed in the shared client; it runs alone after"
+		# Fabric's filter leaves its tests out of the next round. A mixin that would not apply
+		# takes the whole client down at launch, so that mod's jar comes out too.
+		[[ "$culprit" == main:* && "$blamed" != "$HOST" ]] && rm -f "$dir/${jar_of[$blamed]}" "$dir/$blamed-gametest.jar"
+		suspects+=("$blamed")
+		left=("${next[@]}")
+	done
+	suspects+=("${left[@]}")
+}
+
+# Which kind of gametests a mod has: "server" when its test manifest lists any fabric-gametest
+# tests (its fabric-client-gametest ones, if any, are then pictures), "client" otherwise. Read
+# from the source manifest, so it is known before anything is built.
+kind() {
+	python3 -I - "$SUITE/$1/src/gametest/resources/fabric.mod.json" <<'PY'
+import json, sys
+try:
+	entrypoints = json.load(open(sys.argv[1])).get("entrypoints", {})
+except (OSError, ValueError):
+	entrypoints = {}
+print("server" if entrypoints.get("fabric-gametest") else "client")
+PY
+}
+
+# Why a server mod cannot be a guest in the shared server, or nothing.
+server_alone() {
+	local mod="$1"
+	if [[ "$KEPT_OUT" == *" $mod "* ]]; then
+		echo "kept out of shared runs"
+	elif grep -qE '^[[:space:]]*gametest(Implementation|RuntimeOnly|CompileOnly)[[:space:](]' "$SUITE/$mod/build.gradle"; then
+		echo "its tests need libraries of their own"
+	fi
+}
+
+# A server mod's jars, as inspect() finds a client mod's: prints "ok <gametest mod id> <main jar>"
+# or "alone <why>".
+inspect_server() {
+	python3 -I - "$SUITE/$1" <<'PY'
+import json, pathlib, re, sys
+mod = pathlib.Path(sys.argv[1])
+version = re.search(r"^\s*mod_version\s*=\s*(\S+)", (mod / "gradle.properties").read_text(), re.M)
+if not version:
+	print("alone no mod_version in gradle.properties"); sys.exit()
+skip = ("-sources.jar", "-dev.jar", "-javadoc.jar", "-testsupport.jar")
+jars = [p for p in (mod / "build/libs").glob(f"*-{version.group(1)}.jar") if not p.name.endswith(skip)]
+if len(jars) != 1:
+	print(f"alone {len(jars)} jars for version {version.group(1)} in build/libs"); sys.exit()
+test = mod / "build/resources/gametest/fabric.mod.json"
+if not test.exists() or not (mod / "build/classes/java/gametest").is_dir():
+	print("alone no built gametest source set"); sys.exit()
+print("ok", json.loads(test.read_text())["id"], jars[0])
+PY
+}
+
+# A jar of one server mod's compiled tests, for a server: its pictures (client tests) taken out of
+# the manifest, so nothing asks a server for the client test API.
+pack_server() {
+	python3 -I - "$SUITE/$1" "$2" <<'PY'
+import json, pathlib, sys, zipfile
+mod, out = pathlib.Path(sys.argv[1]), sys.argv[2]
+roots = [mod / "build/classes/java/gametest", mod / "build/resources/gametest"]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+	for root in roots:
+		for path in sorted(root.rglob("*")):
+			if path.is_file() and path.relative_to(root).as_posix() != "fabric.mod.json":
+				zf.write(path, path.relative_to(root).as_posix())
+	manifest = json.loads((roots[1] / "fabric.mod.json").read_text())
+	manifest.get("entrypoints", {}).pop("fabric-client-gametest", None)
+	manifest.get("depends", {}).pop("fabric-client-gametest-api-v1", None)
+	zf.writestr("fabric.mod.json", json.dumps(manifest, indent="\t"))
+PY
+}
+
+# Each test mod's verdict from the server's report: reads the test mod ids from $1 and the report
+# from $2, prints "pass <id>" or "fail <id> <first failure>" for every test mod the report has a
+# test of, or "noreport" when there is no report to read (the server never got to the end).
+server_verdict() {
+	python3 -I - "$1" "$2" <<'PY'
+import sys, xml.etree.ElementTree as ET
+ids = set(open(sys.argv[1]).read().split())
+try:
+	root = ET.parse(sys.argv[2]).getroot()
+except (OSError, ET.ParseError):
+	print("noreport"); sys.exit()
+seen, failed = set(), {}
+for case in root.iter("testcase"):
+	# A test's id is "<test mod id>:<test name>"; which attribute carries it is the reporter's to choose.
+	owner = next((n.split(":")[0] for n in (case.get("name") or "", case.get("classname") or "")
+		if n.split(":")[0] in ids), None)
+	if owner is None:
+		continue
+	seen.add(owner)
+	failure = case.find("failure")
+	if failure is not None and owner not in failed:
+		failed[owner] = (case.get("name") or "?") + ": " + " ".join((failure.get("message") or "").split())[:200]
+for owner in sorted(seen):
+	print("fail" if owner in failed else "pass", owner, failed.get(owner, ""))
+PY
+}
+
+# Every server mod's tests in one server, hosted by the first of them that takes the suite's shared
+# gametest setup (which forwards the mods folder and the report path) and has Pandorical on its
+# classpath (which most guests need). Its own tests run there too.
+shared_server() {
+	local -a mods=("$@") left=()
+	local dir="$logs/server-mods" idfile="$logs/server-ids" report="$logs/server-report.xml" host=""
+	local mod verdict id jar rest
+	local -A mod_of=() reported=()
+	rm -rf "$dir"; mkdir -p "$dir"; : > "$idfile"
+	for mod in "${mods[@]}"; do
+		read -r verdict id jar < <(inspect_server "$mod")
+		if [[ "$verdict" != ok ]]; then
+			echo "      $mod runs alone: $id $jar"
+			alone+=("$mod")
+			continue
+		fi
+		if [[ -z "$host" ]] && grep -q 'pandorical/gametest.gradle' "$mod/build.gradle" \
+				&& grep -q "project(':pandorical')" "$mod/build.gradle"; then
+			host=$mod
+		elif ! { cp "$jar" "$dir/" && pack_server "$mod" "$dir/$mod-gametest.jar"; }; then
+			alone+=("$mod")
+			continue
+		fi
+		mod_of[$id]=$mod; echo "$id" >> "$idfile"
+		left+=("$mod")
+	done
+	if [[ -z "$host" || ${#left[@]} -lt 2 ]]; then
+		[[ -z "$host" ]] && ((${#left[@]})) && echo "      no server mod can host the others; each runs alone"
+		alone+=("${left[@]}")
+		return
+	fi
+
+	echo "Shared server: ${#left[@]} mod(s) at level $level, hosted by $host"
+	# A run that dies before the end must not be judged by the last run's report.
+	rm -f "$report"
+	GRADLE_TIMEOUT=$((300 + 30 * ${#left[@]})) gradle "$host" :runGameTest -Ptest.level="$level" -Ptest.heap="$SHARED_HEAP" \
+		-Ptest.addMods="$dir" -Ptest.report="$report" > "$logs/server.log" 2>&1
+	while read -r verdict id rest; do
+		[[ "$verdict" == noreport ]] && { echo "      the shared server left no report; every mod in it runs alone"; break; }
+		mod="${mod_of[$id]:-}"
+		[[ -z "$mod" ]] && continue
+		reported[$mod]=1
+		if [[ "$verdict" == pass ]]; then
+			result[$mod]=PASS; note[$mod]="in the shared server"; echo "PASS  $mod"
+		else
+			echo "      $mod failed in the shared server ($rest); it runs alone after"
+			suspects+=("$mod")
+		fi
+	done < <(server_verdict "$idfile" "$report")
+	# Loaded and never reported: its tests never ran, which is a failure of some kind to look at alone.
+	for mod in "${left[@]}"; do
+		[[ -n "${reported[$mod]:-}" ]] && continue
+		suspects+=("$mod")
+	done
+	cp "$logs/server.log" "$logs/shared.server.game.log" 2> /dev/null
+}
+
+# One mod in a game of its own, as mc-test always did: a client, or for a mod with server tests a
+# headless server (Loom makes runClientGameTest only when client gametests are enabled, and a server
+# mod's client tests are pictures, which this never runs).
+one() {
+	local mod="$1"
+	local task=:runClientGameTest
+	[[ "$(kind "$mod")" == server ]] && task=:runGameTest
+	GRADLE_TIMEOUT=1200 gradle "$mod" $task -Ptest.level="$level" > "$logs/$mod.log" 2>&1
+	case $? in
+		0) echo "PASS  $mod" ;;
+		# timeout's own exit: a run that hangs logs no exception, so the report says so instead.
+		124) echo "Timed out: still running after the 20-minute limit" >> "$logs/$mod.log"; echo "FAIL  $mod" ;;
+		*) echo "FAIL  $mod" ;;
+	esac
+}
+export -f one gradle kind
+export level logs MARKER SUITE
+
+# The shared client needs Pandorical's test kit to forward the mods folder and the filter to the game.
+if ((! each)) && ! grep -q 'test.addMods' "$HOST/gametest.gradle"; then
+	echo "warning: $HOST/gametest.gradle cannot load other mods' tests yet; every mod runs alone" >&2
+	each=1
+fi
+
+# The shared server needs the same kit to forward the mods folder and the report path to runGameTest.
+share_servers=1
+if ((! each)) && ! grep -q 'test.report' "$HOST/gametest.gradle"; then
+	echo "warning: $HOST/gametest.gradle cannot run other mods' server tests yet; each server mod runs alone" >&2
+	share_servers=0
+fi
+
+if ((each)) || [[ ${#targets[@]} -eq 1 ]]; then
+	alone=("${targets[@]}")
+else
+	together=()
+	servers=()
+	for mod in "${targets[@]}"; do
+		if [[ "$(kind "$mod")" == server ]]; then
+			why=$(server_alone "$mod")
+			if [[ -n "$why" ]] || ((! share_servers)); then
+				[[ -n "$why" ]] && echo "      $mod runs alone: $why"
+				alone+=("$mod")
+			else
+				servers+=("$mod")
+			fi
+		elif [[ "$KEPT_OUT" == *" $mod "* ]]; then
+			alone+=("$mod")
+		else
+			together+=("$mod")
+		fi
+	done
+	((${#servers[@]})) && shared_server "${servers[@]}"
+	((${#together[@]})) && shared "${together[@]}"
+fi
+
+runs=("${alone[@]}" "${suspects[@]}")
+if ((${#runs[@]} > 0)); then
+	echo "Running ${#runs[@]} mod(s) alone, $jobs at a time"
+	while read -r verdict mod; do
+		if [[ " ${suspects[*]} " == *" $mod "* ]]; then
+			if [[ "$verdict" == PASS ]]; then
+				result[$mod]=CLASH; note[$mod]="passes alone, fails beside the others"
+				echo "CLASH $mod (passes alone, fails in the shared client)"
+			else
+				result[$mod]=FAIL; echo "FAIL  $mod (alone too)"
+			fi
+		else
+			result[$mod]=$verdict; echo "$verdict  $mod"
+		fi
+	done < <(printf '%s\n' "${runs[@]}" | xargs -P "$jobs" -I{} bash -c 'one "$@"' _ {})
+fi
+
+pass=0; fail=0
+for mod in "${!result[@]}"; do [[ "${result[$mod]}" == PASS ]] && pass=$((pass + 1)) || fail=$((fail + 1)); done
 
 echo "─────────────────────────────────────"
 printf 'green %d/%d\n' "$pass" "$((pass + fail))"
 if ((fail > 0)); then
 	echo "failed:"
-	while read -r line; do
-		mod="${line#FAIL  }"
-		echo "  $mod"
+	for mod in $(printf '%s\n' "${!result[@]}" | sort); do
+		[[ "${result[$mod]}" == PASS ]] && continue
+		echo "  $mod${note[$mod]:+ (${note[$mod]})}"
 		# The assertion or the exception, which is the only part of a 700-line client log anybody
 		# wants to see first.
-		grep -m 3 -E "AssertionError|Exception|Client gametests failed" "$logs/$mod.log" |
-			sed 's/^/      /'
-	done < <(grep '^FAIL' "$logs/.tally")
+		cause "$logs/$mod.log" | sed 's/^/      /'
+	done
+	shared_logs=$(ls "$logs"/shared.*.game.log 2> /dev/null)
+	if [[ -n "$shared_logs" ]]; then
+		kept="${XDG_STATE_HOME:-$HOME/.local/state}/mc-test"
+		mkdir -p "$kept" && cp "$logs"/shared.*.log "$kept/" && echo "shared client logs kept in $kept"
+	fi
 fi
 exit "$fail"
