@@ -217,6 +217,10 @@ build_jobs="${MC_TEST_BUILD_JOBS:-2}"
 echo "Building ${#builds[@]} mod(s) first, $build_jobs at a time, skipping any unchanged since its last build"
 build_started=$SECONDS
 
+# A sibling outside this run is not rebuilt by it, and after the nightly release bumps its version
+# the jar on disk is the old one: the mod would fail to configure, a failure that is no mod's.
+MC_SIBLINGS_SKIP="${builds[*]}" mc-siblings "${builds[@]}" 2> "$logs/siblings.log" || true
+
 declare -A built=()
 build_one "$HOST"; built[$HOST]=1
 pending=()
@@ -226,7 +230,8 @@ while ((${#pending[@]} > 0)); do
 	for mod in "${pending[@]}"; do
 		ready=1
 		while read -r other; do
-			# A sibling outside this run counts as built: its jar is whatever is on disk.
+			# A sibling outside this run counts as built: its jar is whatever is on disk, which
+			# mc-siblings (above) has brought up to the sibling's current version.
 			[[ " ${builds[*]} " == *" $other "* && -z "${built[$other]:-}" ]] && ready=0
 		done < <(siblings_of "$mod")
 		if ((ready)); then wave+=("$mod"); else later+=("$mod"); fi
