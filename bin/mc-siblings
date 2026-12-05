@@ -17,7 +17,10 @@ built() { # a jar of this sibling's current version, sources and dev jars aside
 visit() {
 	local mod=$1 sib
 	[ -n "${seen[$mod]}" ] && return; seen[$mod]=1
-	for sib in $(grep -ohE '\.\./[a-z0-9-]+/(build/libs|gradle\.properties)' "$mod"/build.gradle "$mod"/settings.gradle 2>/dev/null | cut -d/ -f2 | sort -u); do
+	# Named in a path (../chest-utils/build/libs), or as a quoted name a path is built from
+	# (for (String mod : ["chest-utils", "loot-ender"]) ... "../${mod}/gradle.properties").
+	for sib in $( { grep -ohE '\.\./[a-z0-9-]+/(build/libs|gradle\.properties)' "$mod"/build.gradle "$mod"/settings.gradle 2>/dev/null | cut -d/ -f2
+			grep -q '\.\./\${' "$mod"/build.gradle 2>/dev/null && grep -ohE '"[a-z0-9-]+"' "$mod"/build.gradle | tr -d '"'; } | sort -u); do
 		[ "$sib" = "$mod" ] || [ ! -f "$sib/gradle.properties" ] && continue
 		visit "$sib"
 		# Siblings the caller builds itself (mc-test's own run) are left to it; theirs are not.
