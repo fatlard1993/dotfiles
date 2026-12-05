@@ -108,6 +108,21 @@ done
 
 systemctl --user daemon-reload
 
+# The server unit's MemoryLow protects nothing until every cgroup above it has as much, and
+# its siblings in app.slice (the Claude sessions, their builds, mc-test's clients) stay at
+# none, so the kernel reclaims from them first. set-property persists and applies at once.
+serverMemoryLow=$(systemctl --user show minecraft-server.service -p MemoryLow --value)
+
+if [[ $serverMemoryLow == <1-> ]]; then
+	for unit in user.slice user-$UID.slice user@$UID.service; do
+		sudo systemctl set-property $unit MemoryLow=$serverMemoryLow \
+			|| echo "  $unit would not take MemoryLow, so the server's heap can still be swapped out" >&2
+	done
+
+	systemctl --user set-property app.slice MemoryLow=$serverMemoryLow
+	systemctl --user set-property --runtime minecraft-server.service MemoryLow=$serverMemoryLow
+fi
+
 # A headless box with nobody logged in: without lingering the units stop at logout and
 # never come back at boot.
 ensureLinger

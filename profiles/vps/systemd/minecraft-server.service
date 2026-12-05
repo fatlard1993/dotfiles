@@ -27,6 +27,11 @@ ExecStart=%h/.bun/bin/ender server start suite-server --update
 SuccessExitStatus=0 143
 Restart=always
 RestartSec=10
+# The heap's ceiling, kept out of swap while gametests and builds share the box: a swapped heap
+# stalls the server seconds at a time on each collection. The kernel honors a cgroup's
+# MemoryLow only up to what every cgroup above it is given, so dot-update.d/minecraft reads
+# this value back and gives app.slice, user@.service and both user slices the same.
+MemoryLow=5G
 
 [Install]
 WantedBy=default.target
