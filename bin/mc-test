@@ -112,6 +112,8 @@ logs=$(mktemp -d)
 cleanup() {
 	# Anything of this run's still going, by the marker in its Gradle's arguments.
 	pkill -f -- "$MARKER" 2> /dev/null
+	# And the game Gradle launched, which carries no marker and outlives a killed Gradle: its scope.
+	systemctl --user stop "mc-test-$RUN_ID-*.scope" 2> /dev/null
 	rm -rf "$logs"
 }
 trap cleanup EXIT
@@ -126,9 +128,15 @@ gradle() {
 	local dir="$1"; shift
 	local jvm
 	jvm=$(sed -nE 's/^[[:space:]]*org\.gradle\.jvmargs[[:space:]]*=[[:space:]]*//p' "$dir/gradle.properties" 2> /dev/null | tail -1)
+	# A scope of its own name: a time limit kills Gradle but not the game it launched, which held 2.4 GB
+	# beside the next run, so the whole scope is stopped once the call returns, however it ended.
+	local unit="mc-test-$RUN_ID-$BASHPID-$RANDOM" rc
 	# GRADLE_TIMEOUT, not `timeout ... gradle`: timeout runs programs, and this is a function.
-	(cd "$dir" && timeout "${GRADLE_TIMEOUT:-0}" systemd-run --user --scope -q -p MemoryHigh=3G -p MemoryMax=5G -p CPUWeight=10 \
+	(cd "$dir" && timeout "${GRADLE_TIMEOUT:-0}" systemd-run --user --scope -q --unit="$unit" -p MemoryHigh=3G -p MemoryMax=5G -p CPUWeight=10 \
 		choom -n 1000 -- ./gradlew --no-daemon "-Dorg.gradle.jvmargs=${jvm:--Xmx1G} $MARKER" --console=plain "$@")
+	rc=$?
+	systemctl --user stop "$unit.scope" 2> /dev/null
+	return $rc
 }
 
 # The lines of a client log that say why it failed. Every client on this box logs the same

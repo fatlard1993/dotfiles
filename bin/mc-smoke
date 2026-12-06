@@ -166,14 +166,22 @@ def combined_run(host, jars, suite_ids):
 		env = dict(os.environ, JAVA_TOOL_OPTIONS=f"-Dfabric.addMods={extra}", ALSOFT_DRIVERS="null")
 		# The same fence mc-test puts round a client: a hard memory ceiling, and first in line
 		# for the OOM killer, so a runaway test dies before the house server does.
-		command = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryHigh=3G", "-p", "MemoryMax=5G",
+		# A scope of its own name, stopped however the run ends: a time limit kills Gradle but not
+		# the game it launched, which then holds its memory beside the next run.
+		unit = f"mc-smoke-{os.getpid()}-{host.name}"
+		command = ["systemd-run", "--user", "--scope", "-q", f"--unit={unit}", "-p", "MemoryHigh=3G", "-p", "MemoryMax=5G",
 			"choom", "-n", "1000", "--", "./gradlew", "--no-daemon", ":runClientGameTest",
 			"-Ptest.level=smoke", "-q", "--console=plain"]
 		if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
 			command = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"] + command
 		print(f"Running {len(jars) + 1} mods together under {host.name}'s smoke tests")
-		result = subprocess.run(command, cwd=host.folder, env=env, stdout=subprocess.PIPE,
-			stderr=subprocess.STDOUT, text=True, timeout=1500)
+		try:
+			result = subprocess.run(command, cwd=host.folder, env=env, stdout=subprocess.PIPE,
+				stderr=subprocess.STDOUT, text=True, timeout=1500)
+		except subprocess.TimeoutExpired as late:
+			result = subprocess.CompletedProcess(command, 124, (late.stdout or "") + "\nTimed out after 25 minutes\n")
+		finally:
+			subprocess.run(["systemctl", "--user", "stop", f"{unit}.scope"], stderr=subprocess.DEVNULL)
 	log = host.folder / "build/run/clientGameTest/logs/latest.log"
 	loaded = re.search(r"Loading (\d+) mods", log.read_text(errors="replace")) if log.exists() else None
 	errors = suite_errors(log, suite_ids)
