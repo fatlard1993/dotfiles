@@ -154,9 +154,12 @@ cause() {
 # Order: a mod's build reads its siblings' jars (../<sibling>/ in its build files), so it waits for
 # them, and Pandorical, which nearly every build includes as a subproject, goes first and alone.
 # The rest go in waves - a wave is every mod whose siblings are all built - with MC_TEST_BUILD_JOBS
-# (default 2) side by side. That is safe now that Pandorical's jars stay put once built (see
-# pandorical/build.gradle): a build that only reads pandorical/build no longer rewrites it under
-# another.
+# (default 2) side by side. That is safe while Pandorical holds still: its jars stay put once built
+# (see pandorical/build.gradle), so a build that only reads pandorical/build does not rewrite it
+# under another. The suite lock keeps out other sessions' builds but not their edits, and a
+# Pandorical edited mid-run is compiled again by every build of a wave, into the same folder. So
+# Pandorical is brought up to date alone before each wave, and what fails in a wave is built again
+# one at a time, where a mod that lost that race passes and one that does not compile fails again.
 #
 # Skipping: each build leaves build/mc-test.stamp, a hash of everything it was built from - its
 # src/, build files and gradle.properties, and the stamps of whatever it reads - and a mod whose
@@ -249,10 +252,6 @@ build_waves() {
 		done
 		# A cycle in the siblings would never come ready; build what is left in one last wave.
 		((${#wave[@]} == 0)) && { wave=("${later[@]}"); later=(); }
-		# Every build here compiles Pandorical's live tree as a subproject. Built once up front, it is
-		# only read after; but edited since (another session at work in it), each build of a wave
-		# would compile it again into the same pandorical/build, under the other, and both fail on a
-		# half-written class or jar. So it is brought up to date alone first.
 		build_one "$HOST"
 		for mod in "${wave[@]}"; do
 			build_one "$mod" &
@@ -270,9 +269,7 @@ rest=()
 for mod in "${builds[@]}"; do [[ "$mod" != "$HOST" ]] && rest+=("$mod"); done
 build_waves "$build_jobs" "${rest[@]}"
 
-# Pandorical edited mid-wave still lands two builds on it at once. What failed is built again one
-# at a time: a mod that does not compile fails again, one that lost that race does not. With
-# Pandorical itself not compiling, every one fails again, so none is.
+# With Pandorical itself not compiling, every one would fail again, so none is built again.
 retry=()
 for mod in "${rest[@]}"; do [[ -f "$logs/$mod.failed" ]] && retry+=("$mod"); done
 if ((${#retry[@]} > 0 && build_jobs > 1)) && [[ ! -f "$logs/$HOST.failed" ]]; then
