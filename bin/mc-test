@@ -215,7 +215,13 @@ build_one() {
 		return 0
 	fi
 	local began=$SECONDS
-	if gradle "$mod" -q ${MC_TEST_CC:+--configuration-cache} assemble gametestClasses > "$logs/$mod.build" 2>&1; then
+	# Pandorical's jars are written once, by its own build before each wave. Each mod's build is a
+	# Gradle build of its own, with no record of the last one's tasks, so it wrote them again, while
+	# the build beside it compiled against them: cobble-jaws found the test kit's jar half written.
+	local -a skip=()
+	[[ "$mod" != "$HOST" ]] && grep -qE "^include ':$HOST'" "$mod/settings.gradle" 2> /dev/null &&
+		skip=(-x ":$HOST:jar" -x ":$HOST:testSupportJar")
+	if gradle "$mod" -q ${MC_TEST_CC:+--configuration-cache} assemble gametestClasses "${skip[@]}" > "$logs/$mod.build" 2>&1; then
 		# Read again after the build: generated sources may have moved under src/.
 		want=$(stamp_of "$mod" "${sibs[@]}")
 		[[ -n "$want" ]] && printf '%s' "$want" > "$mod/build/mc-test.stamp"
