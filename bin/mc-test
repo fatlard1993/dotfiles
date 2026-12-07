@@ -109,6 +109,8 @@ SHARED_HEAP="${MC_TEST_SHARED_HEAP:-2560m}"
 RUN_ID="$$-$(date +%s)"
 MARKER="-Dmc.test.fence=$RUN_ID"
 logs=$(mktemp -d)
+# What outlives the run: the shared clients' logs, and the first log of a build that failed.
+KEPT="${XDG_STATE_HOME:-$HOME/.local/state}/mc-test"
 cleanup() {
 	# Anything of this run's still going, by the marker in its Gradle's arguments.
 	pkill -f -- "$MARKER" 2> /dev/null
@@ -212,6 +214,7 @@ build_one() {
 		echo "$mod" >> "$logs/.skipped"
 		return 0
 	fi
+	local began=$SECONDS
 	if gradle "$mod" -q ${MC_TEST_CC:+--configuration-cache} assemble gametestClasses > "$logs/$mod.build" 2>&1; then
 		# Read again after the build: generated sources may have moved under src/.
 		want=$(stamp_of "$mod" "${sibs[@]}")
@@ -220,7 +223,11 @@ build_one() {
 	else
 		rm -f "$mod/build/mc-test.stamp"
 		touch "$logs/$mod.failed"
+		# Kept past the run: a build that fails beside another and passes alone is overwritten by
+		# the retry, and the first failure is the only record of what the two collided on.
+		mkdir -p "$KEPT/builds" && cp "$logs/$mod.build" "$KEPT/builds/$mod.$(date +%H%M%S).log"
 	fi
+	echo "$((SECONDS - began)) $mod" >> "$logs/.times"
 }
 
 builds=("${targets[@]}")
@@ -283,6 +290,7 @@ fi
 failed_builds=()
 for mod in "${builds[@]}"; do [[ -f "$logs/$mod.failed" ]] && failed_builds+=("$mod"); done
 echo "Built in $((SECONDS - build_started))s; $(sort -u "$logs/.skipped" | wc -l) unchanged and skipped"
+[[ -s "$logs/.times" ]] && echo "slowest builds: $(sort -rn "$logs/.times" | head -10 | awk '{printf "%s %ss, ", $2, $1}' | sed 's/, $//')"
 if ((${#failed_builds[@]} > 0)); then
 	for mod in "${failed_builds[@]}"; do
 		echo "FAIL  $mod (did not compile)"
@@ -293,6 +301,8 @@ if ((${#failed_builds[@]} > 0)); then
 	done
 	exit 1
 fi
+# Builds and nothing more: for timing them, or for chasing a build that fails beside another.
+[[ -n "${MC_TEST_BUILD_ONLY:-}" ]] && exit 0
 
 declare -A result=()   # mod -> PASS / FAIL / CLASH
 declare -A note=()     # mod -> where it passed or what failed
@@ -787,7 +797,7 @@ if ((fail > 0)); then
 	done
 	shared_logs=$(ls "$logs"/shared.*.game.log 2> /dev/null)
 	if [[ -n "$shared_logs" ]]; then
-		kept="${XDG_STATE_HOME:-$HOME/.local/state}/mc-test"
+		kept="$KEPT"
 		mkdir -p "$kept" && cp "$logs"/shared.*.log "$kept/" && echo "shared client logs kept in $kept"
 	fi
 fi
