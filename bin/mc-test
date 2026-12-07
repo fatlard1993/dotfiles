@@ -439,6 +439,34 @@ for e in json.load(open(sys.argv[1])).get("entrypoints",{}).get("fabric-client-g
 		cp "$jar" "$dir/" && pack "$mod" "$dir/$mod-gametest.jar" "$mark" "$guard" || { alone+=("$mod"); unset 'test_of[$mod]'; }
 	done
 
+	# What those mods depend on comes too, tested or not: on a run of a few, lead-line without
+	# fence-posts beside it stopped the client before any test, and every mod in it read as a clash.
+	python3 -I - "$SUITE" "$dir" "$HOST" <<'PY' || echo "warning: could not add the mods' dependencies" >&2
+import json, pathlib, shutil, sys, zipfile
+suite, folder, host = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+SKIPPED = ("-sources.jar", "-testsupport.jar", "-dev.jar", "-javadoc.jar", "-gametest.jar")
+def manifest(jar):
+    return json.loads(zipfile.ZipFile(jar).read("fabric.mod.json"))
+built = {}
+for mod in suite.iterdir():
+    jars = [p for p in (mod / "build/libs").glob("*.jar") if not p.name.endswith(SKIPPED)]
+    if jars:
+        jar = max(jars, key=lambda p: p.stat().st_mtime)
+        try:
+            built[manifest(jar)["id"]] = (mod.name, jar)
+        except (KeyError, ValueError, zipfile.BadZipFile):
+            pass
+present = {manifest(j)["id"] for j in folder.glob("*.jar")} | {i for i, (m, _) in built.items() if m == host}
+todo = list(folder.glob("*.jar"))
+while todo:
+    for wanted in manifest(todo.pop()).get("depends", {}):
+        if wanted in built and wanted not in present:
+            present.add(wanted)
+            name, jar = built[wanted]
+            shutil.copy(jar, folder)
+            todo.append(folder / jar.name)
+            print(f"      {name} added to the shared client: a mod in it depends on it")
+PY
 	local -a left=()
 	for mod in "${mods[@]}"; do [[ -n "${test_of[$mod]:-}" ]] && left+=("$mod"); done
 	local round=0 log="$SUITE/$HOST/build/run/clientGameTest/logs/latest.log"
