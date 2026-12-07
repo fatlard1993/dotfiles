@@ -427,6 +427,40 @@ print("culprit", culprit or "?")
 PY
 }
 
+# Each mod's time in a shared client, from its begin mark to the next: written to $logs/.testtimes.
+# The game rolls its log at midnight, so the logs it gzipped during this round are read too.
+test_times() {
+	local log="$1" since="$2"
+	python3 -I - "$log" "$since" >> "$logs/.testtimes" <<'PY'
+import gzip, pathlib, re, sys
+log, since = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+files = sorted((p for p in log.parent.glob("*.log.gz") if p.stat().st_mtime >= since.stat().st_mtime),
+               key=lambda p: p.stat().st_mtime)
+files.append(log)
+marks, day, last = [], 0, None
+for f in files:
+    if not f.exists():
+        continue
+    opener = gzip.open if f.suffix == ".gz" else open
+    with opener(f, "rt", errors="replace") as lines:
+        for line in lines:
+            m = re.match(r"\[(\d\d):(\d\d):(\d\d)\]", line)
+            if not m:
+                continue
+            t = int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + day
+            if last is not None and t < last - 3600:
+                day += 86400
+                t += 86400
+            last = t
+            b = re.search(r"\[mc-test\] begin (\S+)", line)
+            if b:
+                marks.append((t, b[1]))
+for i, (t, test) in enumerate(marks):
+    end = marks[i + 1][0] if i + 1 < len(marks) else last
+    print(end - t, test.removesuffix("-gametest"))
+PY
+}
+
 shared() {
 	local -a mods=("$@")
 	local dir="$logs/mods" map="$logs/owners" ids=() mark=0
@@ -494,13 +528,14 @@ PY
 		echo "Shared client, round $round: ${#left[@]} mod(s) at level $level"
 		# A run that dies before the game starts must not be judged by the last run's log.
 		rm -f "$log"
+		touch "$logs/.round-start"
 		# Two minutes a mod, but never under fifteen: pvp-dimensions' full tests alone take thirteen
 		# on a quiet box, and a round of two that ran out at nine minutes looked like a hang.
 		local limit=$((300 + 120 * ${#left[@]}))
 		((limit < 900)) && limit=900
 		if GRADLE_TIMEOUT="$limit" gradle "$HOST" :runClientGameTest -Ptest.level="$level" -Ptest.heap="$SHARED_HEAP" \
 				-Ptest.addMods="$dir" -Ptest.only="$(IFS=,; echo "${only[*]}")" > "$logs/shared.$round.log" 2>&1; then
-			cp "$log" "$logs/shared.$round.game.log" 2> /dev/null
+			cp "$log" "$logs/shared.$round.game.log" 2> /dev/null; test_times "$log" "$logs/.round-start"
 			# Guarded tests that threw still let the run finish green; their fail lines say who.
 			local failed=()
 			while read -r kind rest; do
@@ -516,7 +551,7 @@ PY
 			done
 			return
 		fi
-		cp "$log" "$logs/shared.$round.game.log" 2> /dev/null
+		cp "$log" "$logs/shared.$round.game.log" 2> /dev/null; test_times "$log" "$logs/.round-start"
 		local passed=() failed=() culprit="?"
 		while read -r kind rest; do
 			case "$kind" in
@@ -793,6 +828,7 @@ for mod in "${!result[@]}"; do [[ "${result[$mod]}" == PASS ]] && pass=$((pass +
 
 echo "─────────────────────────────────────"
 printf 'green %d/%d\n' "$pass" "$((pass + fail))"
+[[ -s "$logs/.testtimes" ]] && echo "slowest in the shared client: $(awk '{t[$2]+=$1} END {for (m in t) print t[m], m}' "$logs/.testtimes" | sort -rn | head -10 | awk '{printf "%s %ss, ", $2, $1}' | sed 's/, $//')"
 if ((fail > 0)); then
 	echo "failed:"
 	for mod in $(printf '%s\n' "${!result[@]}" | sort); do
