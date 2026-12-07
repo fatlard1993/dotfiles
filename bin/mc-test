@@ -156,12 +156,13 @@ cause() {
 # Order: a mod's build reads its siblings' jars (../<sibling>/ in its build files), so it waits for
 # them, and Pandorical, which nearly every build includes as a subproject, goes first and alone.
 # The rest go in waves - a wave is every mod whose siblings are all built - with MC_TEST_BUILD_JOBS
-# (default 2) side by side. That is safe while Pandorical holds still: its jars stay put once built
-# (see pandorical/build.gradle), so a build that only reads pandorical/build does not rewrite it
-# under another. The suite lock keeps out other sessions' builds but not their edits, and a
+# (default 2) side by side. Each mod's build is a Gradle build of its own, with no record of what the
+# last one ran, so it wrote Pandorical's jars again while the build beside it compiled against them;
+# Pandorical's jar tasks are skipped in every build but its own (see build_one). Its classes are still
+# compiled by each, and the suite lock keeps out other sessions' builds but not their edits: a
 # Pandorical edited mid-run is compiled again by every build of a wave, into the same folder. So
 # Pandorical is brought up to date alone before each wave, and what fails in a wave is built again
-# one at a time, where a mod that lost that race passes and one that does not compile fails again.
+# one at a time, where a mod that lost a race passes and one that does not compile fails again.
 #
 # Skipping: each build leaves build/mc-test.stamp, a hash of everything it was built from - its
 # src/, build files and gradle.properties, and the stamps of whatever it reads - and a mod whose
