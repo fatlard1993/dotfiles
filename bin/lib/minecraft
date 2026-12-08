@@ -26,7 +26,7 @@ mcServerAddress() {
 # and the server had moved to 26.3. `mc-server-version` asks the server what it is actually
 # running, which is the only authority; the jar's filename is not one.
 mcSuiteVersion=26.3
-mcSuiteLoaderVersion=0.19.5
+mcSuiteLoaderVersion=0.20.1
 
 # The pack every client follows: the suite's client mods and sodium, as released, in an ender
 # pack on a gist (justfatpack-client). What a client runs is edited there, not here - each
