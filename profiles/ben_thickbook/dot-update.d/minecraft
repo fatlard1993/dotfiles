@@ -6,6 +6,13 @@ source "$HOME/.dotfiles/bin/lib/minecraft"
 # A player's machine on two servers. The suite instance follows the house pack.
 mcEnsurePlayerClient $mcSuiteVersion fabric $HOME/minecraft-suite suite $mcSuiteLoaderVersion || return 1
 
+# bspwm holds the game fullscreen (bin/mc-fullscreen-watch), and refuses an app's own ask
+# (startup.d/no-fullscreen). The game's fullscreen option asks anyway, and on being refused asks
+# again, several times a second, which stutters the game. Asserted, not seeded, as the
+# neverball rc is: turned on in game, it would come back on with the stutter.
+suiteOptions=$HOME/minecraft-suite/options.txt
+[[ -f $suiteOptions ]] && sed -i 's/^fullscreen:true$/fullscreen:false/' $suiteOptions
+
 # The colonies server runs the MineColonies Official pack on its own version and loader,
 # which is why it is a separate instance rather than a second address. It is very likely
 # online-mode where the house server is not, so it wants a real Microsoft account - one
