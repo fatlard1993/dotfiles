@@ -5,4 +5,6 @@ Description=Restart the Minecraft server so it takes what was released since it 
 
 [Service]
 Type=oneshot
+# Each night takes the newest releases again, whatever a rollback held.
+ExecStartPre=/bin/rm -f %h/minecraft-server/updates-held
 ExecStart=/usr/bin/systemctl --user restart minecraft-server.service

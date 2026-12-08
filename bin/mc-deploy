@@ -49,7 +49,8 @@ opening() { on_host "head -1 $gameLog 2>/dev/null" || true; }
 previous=$(opening)
 
 echo "Restarting the server on $HOST; it reads the server pack as it starts"
-on_host "systemctl --user restart minecraft-server.service"
+# A deploy asks for the newest releases, so a hold a rollback left is lifted first.
+on_host "rm -f ~/minecraft-server/updates-held; systemctl --user restart minecraft-server.service"
 
 # What ender's update moved is printed before the game starts, so it is in the journal or nowhere.
 summary() {

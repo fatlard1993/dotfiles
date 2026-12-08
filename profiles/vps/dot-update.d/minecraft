@@ -101,8 +101,8 @@ echo "Linking minecraft server, backup and restart units"
 
 mkdir -p $HOME/.config/systemd/user
 
-for unit in minecraft-server.service minecraft-backup.service minecraft-backup.timer \
-	minecraft-restart.service minecraft-restart.timer; do
+for unit in minecraft-server.service minecraft-server-failed.service minecraft-backup.service \
+	minecraft-backup.timer minecraft-restart.service minecraft-restart.timer; do
 	ln -sf $profilePath/systemd/$unit $HOME/.config/systemd/user/
 done
 
@@ -156,7 +156,7 @@ mcReportServerState() {
 }
 
 if systemctl --user is-active --quiet minecraft-server.service; then
-	if [[ $runningExecStart != *ender* ]]; then
+	if [[ $runningExecStart != *(ender|mc-server-run)* ]]; then
 		echo "  The running server predates this unit. It keeps playing until you restart it,"
 		echo "  which disconnects anyone on:"
 		echo "    systemctl --user restart minecraft-server.service"

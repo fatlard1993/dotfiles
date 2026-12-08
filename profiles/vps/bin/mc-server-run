@@ -1,0 +1,45 @@
+#!/bin/zsh
+# The house server's start, run by the minecraft-server unit.
+#
+# Each start takes the server pack's newest releases (ender's --update), unless mc-server-failed
+# rolled them back and held them: then it starts on what it has, until the nightly restart or
+# mc-deploy clears the hold. Once the game says Done, the mods and instance it came up on are kept
+# as the last good set, which is what a rollback goes back to.
+
+serverDir=${MC_SERVER_DIR:-$HOME/minecraft-server}
+instance=${MC_SERVER_INSTANCE:-$HOME/.local/share/ender-launcher/instances/suite-server/instance.json}
+good=$serverDir/last-good
+held=$serverDir/updates-held
+gameLog=$serverDir/logs/latest.log
+
+typeset -a update=(--update)
+
+if [[ -e $held ]]; then
+	update=()
+
+	echo "Updates are held, so this start keeps the mods it has: $(<$held)"
+fi
+
+# A new run is told from the last by the line its log opens with, as mc-deploy tells them.
+keepWhenUp() {
+	local opening=$(head -1 $gameLog 2>/dev/null)
+
+	repeat 180; do
+		sleep 5
+
+		[[ $(head -1 $gameLog 2>/dev/null) != $opening ]] && grep -q 'Done (' $gameLog 2>/dev/null || continue
+
+		rm -rf $good.next && mkdir -p $good.next \
+			&& cp -a $serverDir/mods $good.next/mods \
+			&& cp -a $instance $good.next/instance.json \
+			&& rm -rf $good && mv $good.next $good \
+			&& echo "Kept the mods and instance this start came up on as the last good set" \
+			|| echo "Could not keep this start as the last good set, so a rollback goes back to an older one" >&2
+
+		return
+	done
+}
+
+keepWhenUp &!
+
+exec ender server start suite-server $update

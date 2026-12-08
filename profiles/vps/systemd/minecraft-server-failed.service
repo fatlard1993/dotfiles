@@ -1,0 +1,9 @@
+# Linked into ~/.config/systemd/user by dot-update.d/minecraft. Started by minecraft-server's
+# OnFailure when systemd gives up on it.
+[Unit]
+Description=Report a Minecraft server that gave up starting, and roll back what changed since it last came up
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=%h/.dotfiles/profiles/vps/bin/mc-server-failed

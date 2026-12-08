@@ -1,0 +1,113 @@
+#!/bin/zsh
+# Run by systemd when the minecraft-server unit gives up: ten failed starts in ten minutes.
+#
+# A server that dies before its mods load cannot report itself, so server-issues never hears of
+# it; this does its reporting from outside. When the mods or the loader changed since the last
+# start that came up (mc-server-run keeps that set), it puts that set back, holds updates and
+# starts the server again. Held and failing still, it leaves the server stopped. Either way it
+# files a bug in server-issues' log and, as config/server-issues.json's onCrash says, hands it
+# to a paude session.
+
+serverDir=${MC_SERVER_DIR:-$HOME/minecraft-server}
+instance=${MC_SERVER_INSTANCE:-$HOME/.local/share/ender-launcher/instances/suite-server/instance.json}
+good=$serverDir/last-good
+held=$serverDir/updates-held
+gameLog=$serverDir/logs/latest.log
+issues=$serverDir/server-issues.jsonl
+settings=$serverDir/config/server-issues.json
+stamp=$(date +%Y%m%d-%H%M%S)
+
+cd $serverDir || exit 1
+
+# The lines that say why, without the stack frames under them.
+excerpt=$(grep -E 'ERROR|Exception|Caused by|requires|Fix:|Incompatible|FATAL' $gameLog 2>/dev/null | head -25)
+[[ -n $excerpt ]] || excerpt=$(tail -25 $gameLog 2>/dev/null)
+
+changes=
+if [[ -d $good/mods ]]; then
+	changes=$(command diff <(ls $good/mods) <(ls mods 2>/dev/null) | sed -nE 's/^< (.*)/  last good: \1/p; s/^> (.*)/  failing:   \1/p')
+
+	loaderGood=$(jq -r '.loader.version // "unpinned"' $good/instance.json 2>/dev/null)
+	loaderNow=$(jq -r '.loader.version // "unpinned"' $instance 2>/dev/null)
+	[[ $loaderGood == $loaderNow ]] || changes+=$'\n'"  Fabric Loader: $loaderGood last good, $loaderNow failing"
+	changes=${changes#$'\n'}
+fi
+
+if [[ -e $held ]]; then
+	outcome="It failed again while held on the last good set ($(<$held)), so rolling back did not help, and it is left stopped."
+elif [[ -n $changes ]]; then
+	mv mods mods-failed-$stamp && cp -a $good/mods mods && cp -a $good/instance.json $instance \
+		&& print -r -- "rolled back at $stamp after a failed start" > $held
+
+	if [[ -e $held ]]; then
+		# A set is a hundred megabytes on a nearly full disk, and the newest two are enough to compare.
+		ls -d mods-failed-* 2>/dev/null | sort | head -n -2 | xargs -r rm -rf
+
+		systemctl --user reset-failed minecraft-server.service
+		systemctl --user start --no-block minecraft-server.service
+
+		outcome="It was rolled back to the last set that came up (the failing mods are in $serverDir/mods-failed-$stamp) and started again. Updates are held until the nightly restart or mc-deploy clears $held."
+	else
+		outcome="Rolling back to the last good set did not complete, so it is left stopped; $serverDir/mods may be half restored."
+	fi
+elif [[ -d $good/mods ]]; then
+	outcome="Nothing changed since the last start that came up, so there was nothing to roll back to, and it is left stopped."
+else
+	outcome="No start has come up since rollbacks began to be kept, so there was nothing to roll back to, and it is left stopped."
+fi
+
+summary="The server failed to start ten times in ten minutes and systemd gave up. $outcome"
+
+echo $summary
+[[ -n $changes ]] && print -r -- "Changed since the last good start:"$'\n'"$changes"
+print -r -- "The log says:"$'\n'"$excerpt"
+
+# A bug in server-issues' own log, numbered after its last, so the next start shows it to maintainers.
+number=$(( $(jq -s '[.[].number // 0] | max // 0' $issues 2>/dev/null || echo 0) + 1 ))
+jq -nc --argjson number $number --arg time "$(date -Iseconds)" --arg message "$summary" \
+	'{number: $number, time: $time, kind: "bug", player: "the server", uuid: "", dimension: "", x: 0, y: 0, z: 0, lookingAt: "", message: $message}' \
+	>> $issues || echo "The bug report did not save" >&2
+
+onCrash=$(jq -r '.onCrash // "report"' $settings 2>/dev/null)
+[[ $onCrash == (investigate|fix) ]] && jq -e '.paude | type == "object"' $settings > /dev/null 2>&1 || exit 0
+
+paudeUrl=$(jq -r '.paude.url // "http://127.0.0.1:8044"' $settings)
+project=$(jq -r '.paude.project // "minecraft"' $settings)
+token=$(jq -r '.paude.token // empty' $settings)
+tokenFile=$(jq -r '.paude.tokenFile // "~/.paude/local-token"' $settings)
+[[ -n $token ]] || token=$(<${~tokenFile}) 2>/dev/null
+
+if [[ $onCrash == fix ]]; then
+	leeway="You may fix it without waiting for anyone when the cause is plain, it lies in one mod of the suite, and the fix is small; otherwise stop at saying what you found and what you would do."
+else
+	leeway="Find out what happened and stop there: change nothing and restart nothing until a maintainer joins this session and says go."
+fi
+
+briefing="The house Minecraft server at $serverDir failed to start, and its watchdog (~/.dotfiles/profiles/vps/bin/mc-server-failed, run when systemd gave up) opened this session. Nobody asked for it and nobody is here yet; a maintainer may join from the game or from paude, so keep each reply to a few plain sentences.
+
+What happened: $summary
+
+Changed since the last start that came up:
+${changes:-  nothing it could see}
+
+The game's log ($gameLog) says:
+$excerpt
+
+$leeway
+
+A start failure comes before any mod runs, so it is most often a mod needing a loader, game or dependency version the house does not run, or two mods refusing each other. The loader and game versions the house runs are pinned in ~/.dotfiles/bin/lib/minecraft; a pin that has to move is a maintainer's call, so say so rather than change it. Each subfolder of this project is one mod and its own git repo. A fix reaches the server by push, release and the ender index, as the server-issues briefing describes, and then by removing $held and running \`PATH=~/.dotfiles/bin:\$PATH mc-deploy\`, which takes the newest releases again. Leave the world, the dotfiles and paude alone.
+
+Finish with a short account for whoever joins: why it failed, what you did, and whether the server is up now."
+
+body=$(jq -nc --arg text $briefing '{text: $text}')
+session=$(curl -fsS --max-time 20 -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' \
+	--data-binary $body "$paudeUrl/api/projects/$project/sessions" | jq -r '.id // empty')
+
+if [[ -n $session ]]; then
+	curl -fsS --max-time 10 -X PUT -H "authorization: Bearer $token" -H 'content-type: application/json' \
+		--data-binary "$(jq -nc --arg name "Start failed: $(date '+%Y-%m-%d %H:%M')" '{name: $name}')" \
+		"$paudeUrl/api/sessions/$session/name" > /dev/null
+	echo "paude session $session is looking into it"
+else
+	echo "The failure went to no paude session; bug report #$number has it" >&2
+fi
