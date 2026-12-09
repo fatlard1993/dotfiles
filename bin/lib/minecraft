@@ -20,13 +20,6 @@ mcServerAddress() {
 	mcPrivLine server-address.txt
 }
 
-# The game and loader versions the whole house runs. Bump with pandorical's
-# gradle.properties in the same breath: a client on a different pin cannot join the server,
-# and these drifted apart once already - five profiles sat on 26.3-rc-1 while both the suite
-# and the server had moved to 26.3. `mc-server-version` asks the server what it is actually
-# running, which is the only authority; the jar's filename is not one.
-mcSuiteVersion=26.3
-mcSuiteLoaderVersion=0.20.1
 
 # The pack every client follows: the suite's client mods and sodium, as released, in an ender
 # pack on a gist (justfatpack-client). What a client runs is edited there, not here - each
@@ -38,6 +31,17 @@ mcSuitePack=gist:a1db98319884288ad3d83a0db854291f
 # The pack the house server follows (justfatpack-server): the suite's server mods, and Geyser
 # and Floodgate for Bedrock players, as released. The server reads it each time it starts.
 mcServerPack=gist:7e4eee2b11c998a93c0e3f661bb2a06c
+
+# A field of an ender pack on a gist (minecraft, loader, loaderVersion): the pack is the only place
+# the house's game version is written, and following it is what moves an instance. Asked anonymously:
+# the gists are public, and the htpc has no credentials. Empty when the pack cannot be read.
+mcPackField() {
+	local pack=${1#gist:} field=$2
+
+	command curl -sfL https://api.github.com/gists/$pack 2>/dev/null \
+		| command jq -r '[.files[] | select(.filename | endswith(".json"))][0].content // empty' 2>/dev/null \
+		| command jq -r ".$field // empty" 2>/dev/null
+}
 
 # Hosts the house has stopped running. A dead address does not leave servers.dat on its
 # own; it stays under the name it always had and answers with a connection refused.
@@ -233,43 +237,53 @@ mcEnsureEnderRelease() {
 
 # An instance matching the pin, created if missing and bumped if it has drifted.
 #
-# Sets mcInstanceChanged rather than returning it: a caller running a server needs to know
-# that a pin moved under an already-started process, and a non-zero return would read as
-# failure to every caller that writes `|| return`.
+# An instance following a house pack. The pack's game version and loader are read only to create
+# it; after that `ender follow`, and a server's start with --update, move it whenever the pack does.
+#
+# Sets mcInstanceChanged when the instance is new or is not yet on the pack's version, rather than
+# returning it: a caller running a server needs to know its next start moves the game under it, and
+# a non-zero return would read as failure to every caller that writes `|| return`.
 mcEnsureInstance() {
-	local name=$1 version=$2 loader=$3 gameDir=$4 kind=$5 loaderVersion=$6
+	local name=$1 pack=$2 gameDir=$3 kind=$4
 	local -a asServer
+	local version loader loaderVersion
 
 	mcInstanceChanged=0
 
 	[[ $kind == server ]] && asServer=(--server)
 
-	[[ -n $name && -n $version && -n $gameDir ]] || return 1
+	[[ -n $name && -n $pack && -n $gameDir ]] || return 1
+
+	version=$(mcPackField $pack minecraft)
 
 	if ender ls --names 2>/dev/null | grep -qxF $name; then
 		local current=$(ender info $name 2>/dev/null | awk '$1 == "minecraft" { print $2 }')
 
-		if [[ $current != $version ]]; then
-			echo "Moving $name from $current to $version"
-
-			ender bump $version --instance $name > /dev/null || return 1
+		# Unreadable is not a move: offline, the instance keeps what it has
+		if [[ -n $version && $current != $version ]]; then
+			echo "$name moves from $current to $version, as its pack says"
 
 			mcInstanceChanged=1
 		fi
 	else
+		[[ -n $version ]] || {
+			echo "  $name cannot be created: its pack ($pack) says no Minecraft version, or could not be read" >&2
+
+			return 1
+		}
+
+		loader=$(mcPackField $pack loader)
+		loaderVersion=$(mcPackField $pack loaderVersion)
+
 		echo "Creating the $name instance ($version, ${loader:-fabric})"
 
 		# Client or server is fixed at creation: it decides what gets provisioned.
 		ender new $name --minecraft $version --loader ${loader:-fabric} --game-dir $gameDir $asServer > /dev/null || return 1
 
-		mcInstanceChanged=1
-	fi
+		[[ -z $loaderVersion ]] || ender set loaderVersion $loaderVersion --instance $name > /dev/null 2>&1 \
+			|| echo "  $name was created on another loader version than its pack's; following it corrects that" >&2
 
-	# Every run, not at creation: the pin moving is what changes it, and a loader version
-	# left behind is the failure that looks like a mod problem. Empty means unpinned.
-	if [[ -n $loaderVersion ]]; then
-		ender set loaderVersion $loaderVersion --instance $name > /dev/null 2>&1 \
-			|| echo "  $name kept its old loader version, which will look like a mod problem" >&2
+		mcInstanceChanged=1
 	fi
 
 	return 0
@@ -390,18 +404,17 @@ mcFollowSuitePack() {
 	print -r -- $followLog | grep -E '^\s+[+-] |^!! |^ok ' | sed 's/^/  /'
 }
 
-# A player's machine: an instance on the pin following the house pack, an identity, and the
-# server list.
+# A player's machine: an instance following the house client pack, an identity, and the server list.
 mcEnsurePlayerClient() {
-	local version=$1 loader=${2:-fabric} gameDir=$3 name=${4:-suite} loaderVersion=$5
+	local gameDir=$1 name=${2:-suite}
 
-	[[ -n $version && -n $gameDir ]] || return 1
+	[[ -n $gameDir ]] || return 1
 
 	mcEnsureEnderRelease || return 1
 
 	mkdir -p $gameDir/mods
 
-	mcEnsureInstance $name $version $loader $gameDir '' $loaderVersion || {
+	mcEnsureInstance $name $mcSuitePack $gameDir || {
 		echo "  The $name instance could not be set up" >&2
 
 		return 1

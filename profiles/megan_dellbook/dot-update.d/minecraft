@@ -4,7 +4,7 @@ source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 source "$HOME/.dotfiles/bin/lib/minecraft"
 
 # A player's machine: a client on the house pin following the house pack, nothing built here.
-mcEnsurePlayerClient $mcSuiteVersion fabric $HOME/minecraft-suite suite $mcSuiteLoaderVersion || return 1
+mcEnsurePlayerClient $HOME/minecraft-suite suite || return 1
 
 # Stevie plays here too, as an offline player of her own; mc-play asks who is playing.
 # After the client: on a machine with no account yet, mcEnsureOfflineAccount above still

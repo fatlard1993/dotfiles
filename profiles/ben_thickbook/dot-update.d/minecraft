@@ -4,7 +4,7 @@ source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 source "$HOME/.dotfiles/bin/lib/minecraft"
 
 # A player's machine on two servers. The suite instance follows the house pack.
-mcEnsurePlayerClient $mcSuiteVersion fabric $HOME/minecraft-suite suite $mcSuiteLoaderVersion || return 1
+mcEnsurePlayerClient $HOME/minecraft-suite suite || return 1
 
 # bspwm holds the game fullscreen (bin/mc-fullscreen-watch), and refuses an app's own ask
 # (startup.d/no-fullscreen). The game's fullscreen option asks anyway, and on being refused asks

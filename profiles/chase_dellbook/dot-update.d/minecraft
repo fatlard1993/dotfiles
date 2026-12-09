@@ -6,4 +6,4 @@ source "$HOME/.dotfiles/bin/lib/minecraft"
 # A player's machine: a client on the house pin following the house pack, nothing built here.
 # The mod suite is developed on the vps (profiles/vps/dot-update.d/mod-suite), so this laptop
 # keeps no checkouts, no local test server and no build tooling for it.
-mcEnsurePlayerClient $mcSuiteVersion fabric $HOME/Projects/minecraft-client suite $mcSuiteLoaderVersion || return 1
+mcEnsurePlayerClient $HOME/Projects/minecraft-client suite || return 1

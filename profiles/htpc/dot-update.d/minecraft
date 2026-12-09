@@ -3,14 +3,13 @@
 source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 source "$HOME/.dotfiles/bin/lib/minecraft"
 
-# The house Fabric server and the couch client, both on the suite pin from
-# bin/lib/minecraft. Mod jars are not managed here: they arrive from the dev machine, so
+# The house Fabric server and the couch client, each on the game version its pack names. Mod jars are not managed here: they arrive from the dev machine, so
 # nothing runs a jar that did not come out of a green suite build.
 mcDir=$HOME/minecraft-server
 
 mcEnsureEnder || return 1
 
-mcEnsureInstance suite-server $mcSuiteVersion fabric $mcDir server $mcSuiteLoaderVersion || {
+mcEnsureInstance suite-server $mcServerPack $mcDir server || {
 	echo "  The suite-server instance could not be set up" >&2
 
 	return 1
@@ -49,7 +48,7 @@ if [[ -e $mcDir/.retired ]]; then
 	echo "Minecraft server retired here (\$mcDir/.retired); not starting it"
 elif systemctl --user is-active --quiet minecraft-server.service; then
 	if (( serverPinMoved )); then
-		echo "Restarting minecraft server for $mcSuiteVersion"
+		echo "Restarting minecraft server, which moves it to $(mcPackField $mcServerPack minecraft) as its pack says"
 
 		systemctl --user restart minecraft-server.service
 	fi
@@ -65,7 +64,7 @@ fi
 clientDir=$HOME/minecraft-client
 
 
-mcEnsurePlayerClient $mcSuiteVersion fabric $clientDir couch $mcSuiteLoaderVersion || return 1
+mcEnsurePlayerClient $clientDir couch || return 1
 
 # The couch client gets a real heap, and one that does not grow into it. ender's default is
 # -Xms512M -Xmx4096M, and a 53-mod client measured 2.87G resident against that ceiling -

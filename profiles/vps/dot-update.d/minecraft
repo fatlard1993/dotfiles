@@ -22,7 +22,7 @@ mcDir=$HOME/minecraft-server
 
 mcEnsureEnder || return 1
 
-mcEnsureInstance suite-server $mcSuiteVersion fabric $mcDir server $mcSuiteLoaderVersion || {
+mcEnsureInstance suite-server $mcServerPack $mcDir server || {
 	echo "  The suite-server instance could not be set up" >&2
 
 	return 1
@@ -161,7 +161,7 @@ if systemctl --user is-active --quiet minecraft-server.service; then
 		echo "  which disconnects anyone on:"
 		echo "    systemctl --user restart minecraft-server.service"
 	elif (( serverPinMoved )); then
-		echo "Restarting minecraft server for $mcSuiteVersion"
+		echo "Restarting minecraft server, which moves it to $(mcPackField $mcServerPack minecraft) as its pack says"
 
 		systemctl --user restart minecraft-server.service
 		mcReportServerState

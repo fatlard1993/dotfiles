@@ -4,7 +4,7 @@ source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 source "$HOME/.dotfiles/bin/lib/minecraft"
 
 # A player's machine on two servers. The suite instance follows the house pack.
-mcEnsurePlayerClient $mcSuiteVersion fabric $HOME/minecraft-suite suite $mcSuiteLoaderVersion || return 1
+mcEnsurePlayerClient $HOME/minecraft-suite suite || return 1
 
 # The colonies server runs the MineColonies Official pack on its own version and loader,
 # which is why it is a separate instance rather than a second address. It is very likely
