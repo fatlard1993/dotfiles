@@ -233,6 +233,10 @@ mcEnsureEnderRelease() {
 
 		return 1
 	}
+
+	# A pack can move to a game version only a newer ender fits its mods to, and a player launches far
+	# more often than this runs, so ender brings itself up to date before each launch too
+	$binary config upgradeOnLaunch true > /dev/null 2>&1 || echo "  ender would not take upgradeOnLaunch, so it upgrades only here" >&2
 }
 
 # An instance matching the pin, created if missing and bumped if it has drifted.
