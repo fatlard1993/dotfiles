@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""See a server-only mod the way a player does: a scratch server, a real client, pictures.
+
+    mc-look --mod spawn-lock --set spawn-lock.json:password=letmein --set spawn-lock.json:pen=lobby \\
+            --shot arrival --shot wall:0:30 --out ~/shots
+
+    --mod NAME             a suite mod for the server (repeatable). Pandorical always goes on both
+                           sides, and so does a mod the house ships to clients (client-mods.txt, or
+                           environment "client", which then goes on the client only). Suite mods it
+                           depends on come along.
+    --config PATH          a file or folder copied into the server's config/ before it starts
+    --set FILE:KEY=VALUE   one key of a JSON file in config/, made if it is not there; VALUE is
+                           read as JSON when it parses as JSON (3, true, [..]) and as text when not
+    --property KEY=VALUE   a server.properties line (online-mode is always false)
+    --before CMD           a console command once the server is up, before the client joins
+    --after CMD            a console command once the client is in, before the pictures;
+                           {player} is the client's name
+    --op                   make the client an operator before it joins (else it is not one)
+    --wait SECONDS         after the join and the --after commands, before the first picture (5)
+    --shot NAME[:YAW:PITCH]  a picture, turned to that yaw and pitch first if given (default: one,
+                           "arrival", as the player stands); repeatable, taken in order
+    --out DIR              where the PNGs go, with the server's and the client's logs
+                           (default ./mc-look-<time>)
+    --port N               the server's port (default: a free one; never 25565 or 24454)
+    --keep                 leave the scratch server folder behind, and say where
+
+Prints each picture's path, last. Exit status 0 when every picture was taken, 1 otherwise, 2 for a
+bad invocation.
+
+Why a separate server. A mod with environment "server" loads only on a dedicated server. A client
+gametest's integrated server, and Fabric's in-process dedicated server context, both run inside the
+client's JVM, in its environment, and Fabric Loader leaves a server-only mod out of that JVM
+altogether. So the server here is its own process: the Fabric server launcher for the suite's pin
+(pandorical/gradle.properties: Minecraft, Loader and Fabric API), in a temporary folder, bound to
+127.0.0.1 in offline mode, with the mods' built jars. The launcher, the libraries it fetches and
+the vanilla server are cached in ~/.cache/mc-look; Loom's own copy of the server jar is used when
+there is one.
+
+Why a gametest client. The client is Pandorical's runClientGameTest, the host mc-test and mc-smoke
+already use, with one extra test mod loaded beside it (bin/lib/mc-look/src, built for the run inside
+Pandorical's build by an init script, never written into its tree) and Fabric's test filter set to
+it alone. Fabric's client gametest API cannot join an outside address, so the test opens the game's
+own connect screen, waits until it is in a world, and takes the pictures with the API's own
+screenshot. It talks to this script through two files: it writes "joined <name>" when it is in,
+and waits for "go", which comes once the --after commands have run. The window is the pictures
+size, 1920x1080, under a virtual screen when there is no display. A quick-play launch with a
+screenshot key would do without the test API but could not tell a kick or a stuck loading screen
+from a picture; this one fails, with a picture of what was on screen, when it is not in a world.
+
+A kick, a timeout or a failed start exits 1 with the reason; the server is always told to stop,
+and killed only if it will not. Both run fenced like mc-test's games (a memory ceiling, first for
+the OOM killer), so a runaway cannot take the house server down. One suite build at a time: the
+client builds Pandorical, so this holds the suite lock (mc-suite-lock) for its whole run.
+"""
+import argparse
+import atexit
+import datetime
+import json
+import os
+import pathlib
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+
+SUITE = pathlib.Path(os.environ.get("MINECRAFT_SUITE", pathlib.Path.home() / "Projects/minecraft"))
+HOST = "pandorical"
+HERE = pathlib.Path(__file__).resolve().parent
+LOOK_SRC = HERE / "lib/mc-look/src"
+LOOK_INIT = HERE / "lib/mc-look/look.init.gradle"
+CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "mc-look"
+CLIENT_LIST = pathlib.Path(os.environ.get("MINECRAFT_PRIV", pathlib.Path.home() / ".priv-config/minecraft")) / "client-mods.txt"
+HOUSE_PORTS = {25565, 24454}
+TEST_PLAYER = "Player0"
+FABRIC_MAVEN = "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api"
+
+
+def die(message, code=1):
+	print(f"mc-look: {message}", file=sys.stderr)
+	sys.exit(code)
+
+
+def properties(path):
+	values = {}
+	for line in path.read_text().splitlines():
+		match = re.match(r"\s*([\w.]+)\s*=\s*(.*?)\s*$", line)
+		if match and not line.lstrip().startswith("#"):
+			values[match.group(1)] = match.group(2)
+	return values
+
+
+def suite_lock():
+	"""One build of the suite at a time, across sessions: see mc-suite-lock. Held until exit."""
+	if os.environ.get("MC_SUITE_LOCKED"):
+		return
+	import fcntl
+	lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "mc-suite.lock"), "a")
+	try:
+		fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	except BlockingIOError:
+		print("mc-look: waiting for another suite build to finish", file=sys.stderr)
+		fcntl.flock(lock, fcntl.LOCK_EX)
+	os.environ["MC_SUITE_LOCKED"] = str(os.getpid())
+	globals()["_suite_lock"] = lock
+
+
+class Mod:
+	def __init__(self, folder):
+		self.folder = folder
+		self.name = folder.name
+		self.manifest_src = json.loads((folder / "src/main/resources/fabric.mod.json").read_text())
+		self.id = self.manifest_src["id"]
+
+	@property
+	def jar(self):
+		"""Named by the declared version, never by glob order: build/libs keeps every old jar."""
+		props = properties(self.folder / "gradle.properties")
+		return self.folder / "build/libs" / f"{props['archives_base_name']}-{props['mod_version']}.jar"
+
+	def environment(self):
+		return self.manifest_src.get("environment", "*")
+
+	def suite_depends(self, by_id):
+		return [by_id[i] for i in (self.manifest_src.get("depends") or {}) if i in by_id and i != self.id]
+
+	def on_client(self):
+		if self.environment() == "server":
+			return False
+		listed = CLIENT_LIST.exists() and self.name in CLIENT_LIST.read_text().split()
+		return self.environment() == "client" or listed
+
+	def on_server(self):
+		return self.environment() != "client"
+
+	def stale(self):
+		jar = self.jar
+		if not jar.exists():
+			return True
+		built = jar.stat().st_mtime
+		inputs = [self.folder / "gradle.properties", self.folder / "build.gradle"]
+		inputs += [p for p in (self.folder / "src").rglob("*") if p.is_file() and "gametest" not in p.parts]
+		return any(p.exists() and p.stat().st_mtime > built for p in inputs)
+
+	def ensure_built(self):
+		if not self.stale():
+			return
+		print(f"Building {self.name}")
+		result = subprocess.run(["./gradlew", "--no-daemon", "assemble", "-q", "--console=plain"], cwd=self.folder,
+			stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+		if result.returncode != 0:
+			die(f"{self.name} did not build:\n{result.stderr[-2000:]}")
+		if not self.jar.exists():
+			die(f"{self.name} built, but {self.jar} is not there: is mod_version in its gradle.properties the one it builds?")
+		# Gradle leaves a jar whose inputs changed only in time; a success means it is current.
+		os.utime(self.jar)
+
+
+def discover():
+	mods = {}
+	for folder in sorted(SUITE.iterdir()):
+		if (folder / "gradlew").exists() and (folder / "src/main/resources/fabric.mod.json").exists():
+			try:
+				mods[folder.name] = Mod(folder)
+			except (KeyError, ValueError):
+				pass
+	return mods
+
+
+def with_depends(chosen, mods):
+	by_id = {m.id: m for m in mods.values()}
+	todo, seen = list(chosen), []
+	while todo:
+		mod = todo.pop(0)
+		if mod in seen:
+			continue
+		seen.append(mod)
+		todo += mod.suite_depends(by_id)
+	return seen
+
+
+def free_port(asked):
+	if asked:
+		if asked in HOUSE_PORTS:
+			die(f"port {asked} is the house server's", 2)
+		with socket.socket() as s:
+			try:
+				s.bind(("127.0.0.1", asked))
+			except OSError:
+				die(f"port {asked} is taken", 2)
+		return asked
+	while True:
+		with socket.socket() as s:
+			s.bind(("127.0.0.1", 0))
+			port = s.getsockname()[1]
+		if port not in HOUSE_PORTS:
+			return port
+
+
+def fetch(url, dest):
+	print(f"Fetching {url}")
+	part = dest.with_suffix(dest.suffix + ".part")
+	with urllib.request.urlopen(url, timeout=120) as response, open(part, "wb") as out:
+		shutil.copyfileobj(response, out)
+	part.replace(dest)
+
+
+def fabric_api_jar(version):
+	cached = sorted((pathlib.Path.home() / ".gradle/caches/modules-2/files-2.1/net.fabricmc.fabric-api/fabric-api" / version).glob(f"*/fabric-api-{version}.jar"))
+	if cached:
+		return cached[0]
+	dest = CACHE / f"fabric-api-{version}.jar"
+	if not dest.exists():
+		fetch(f"{FABRIC_MAVEN}/{version}/fabric-api-{version}.jar", dest)
+	return dest
+
+
+def server_launcher(mc, loader):
+	dest = CACHE / f"fabric-server-{mc}-{loader}.jar"
+	if not dest.exists():
+		url = subprocess.run([str(HERE / "mc-meta"), "server", mc, loader], capture_output=True, text=True).stdout.strip()
+		if not url.startswith("https://"):
+			die(f"mc-meta could not name the Fabric server launcher for {mc} / {loader}")
+		fetch(url, dest)
+	return dest
+
+
+def apply_set(config_dir, spec):
+	match = re.fullmatch(r"([^:]+):([^=]+)=(.*)", spec, re.S)
+	if not match:
+		die(f"--set wants FILE:KEY=VALUE, not {spec!r}", 2)
+	name, key, raw = match.groups()
+	path = config_dir / name
+	data = json.loads(path.read_text()) if path.exists() else {}
+	try:
+		value = json.loads(raw)
+	except ValueError:
+		value = raw
+	node = data
+	*parents, last = key.split(".")
+	for part in parents:
+		node = node.setdefault(part, {})
+	node[last] = value
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(json.dumps(data, indent="\t"))
+
+
+def fenced(unit, command, memory_max):
+	"""mc-test's fence: a memory ceiling, the OOM killer's first pick, a small share of the CPU."""
+	return ["systemd-run", "--user", "--scope", "-q", f"--unit={unit}", "-p", f"MemoryMax={memory_max}",
+		"-p", "CPUWeight=10", "choom", "-n", "1000", "--"] + command
+
+
+class Server:
+	def __init__(self, folder, log, unit):
+		self.folder, self.log_path, self.unit = folder, log, unit
+		self.lines = queue.Queue()
+		self.process = None
+
+	def start(self, java_command):
+		self.log = open(self.log_path, "w")
+		self.process = subprocess.Popen(fenced(self.unit, java_command, "3G"), cwd=self.folder, stdin=subprocess.PIPE,
+			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+		threading.Thread(target=self._read, daemon=True).start()
+
+	def _read(self):
+		for line in self.process.stdout:
+			self.log.write(line)
+			self.log.flush()
+			self.lines.put(line.rstrip("\n"))
+		self.lines.put(None)
+
+	def wait_for(self, pattern, timeout):
+		"""The first line matching, or None at exit or timeout."""
+		end = time.time() + timeout
+		while time.time() < end:
+			try:
+				line = self.lines.get(timeout=1)
+			except queue.Empty:
+				continue
+			if line is None:
+				return None
+			if re.search(pattern, line):
+				return line
+		return None
+
+	def command(self, text):
+		if self.process and self.process.poll() is None:
+			print(f"  > {text}")
+			self.process.stdin.write(text + "\n")
+			self.process.stdin.flush()
+			time.sleep(0.5)
+
+	def stop(self):
+		if self.process is None:
+			return
+		if self.process.poll() is None:
+			try:
+				self.process.stdin.write("stop\n")
+				self.process.stdin.flush()
+			except (BrokenPipeError, ValueError):
+				pass
+			try:
+				self.process.wait(timeout=90)
+			except subprocess.TimeoutExpired:
+				print("mc-look: the server did not stop in 90s; killing it", file=sys.stderr)
+				self.process.kill()
+				self.process.wait()
+		subprocess.run(["systemctl", "--user", "stop", f"{self.unit}.scope"], stderr=subprocess.DEVNULL)
+
+
+def parse():
+	if {"-h", "--help"} & set(sys.argv[1:]):
+		print(__doc__.strip())
+		sys.exit(0)
+	parser = argparse.ArgumentParser(prog="mc-look", add_help=False, usage="mc-look --help for the options")
+	parser.add_argument("--mod", action="append", default=[])
+	parser.add_argument("--config", action="append", default=[])
+	parser.add_argument("--set", action="append", default=[], dest="sets")
+	parser.add_argument("--property", action="append", default=[])
+	parser.add_argument("--before", action="append", default=[])
+	parser.add_argument("--after", action="append", default=[])
+	parser.add_argument("--op", action="store_true")
+	parser.add_argument("--wait", type=int, default=5)
+	parser.add_argument("--shot", action="append", default=[])
+	parser.add_argument("--out")
+	parser.add_argument("--port", type=int)
+	parser.add_argument("--keep", action="store_true")
+	args = parser.parse_args()
+	for shot in args.shot:
+		if not re.fullmatch(r"[\w-]+(:-?[\d.]+:-?[\d.]+)?", shot):
+			die(f"--shot wants NAME or NAME:YAW:PITCH, not {shot!r}", 2)
+	for item in args.config:
+		if not pathlib.Path(item).expanduser().exists():
+			die(f"--config {item}: no such file or folder", 2)
+	for spec in args.sets:
+		if not re.fullmatch(r"[^:]+:[^=]+=.*", spec, re.S):
+			die(f"--set wants FILE:KEY=VALUE, not {spec!r}", 2)
+	for line in args.property:
+		key = line.partition("=")[0]
+		if key in ("online-mode", "server-ip", "server-port"):
+			die(f"--property {key} is mc-look's to set", 2)
+	return args
+
+
+def main():
+	args = parse()
+	shots = args.shot or ["arrival"]
+	out = pathlib.Path(args.out or f"mc-look-{datetime.datetime.now():%Y%m%d-%H%M%S}").expanduser().resolve()
+	mods = discover()
+	if HOST not in mods:
+		die(f"no {HOST} in {SUITE}")
+	for name in args.mod:
+		if name not in mods:
+			die(f"no mod folder {SUITE / name}", 2)
+	pin = properties(mods[HOST].folder / "gradle.properties")
+	mc, loader, api = pin["minecraft_version"], pin["loader_version"], pin["fabric_version"]
+
+	suite_lock()
+	chosen = with_depends([mods[HOST]] + [mods[n] for n in args.mod], mods)
+	for mod in chosen:
+		mod.ensure_built()
+	server_mods = [m for m in chosen if m.on_server()]
+	client_mods = [m for m in chosen if m.on_client() and m.name != HOST]
+	port = free_port(args.port)
+
+	CACHE.mkdir(parents=True, exist_ok=True)
+	launcher = server_launcher(mc, loader)
+	started = time.time()
+	scratch = pathlib.Path(tempfile.mkdtemp(prefix="mc-look-"))
+	if not args.keep:
+		# However the run ends, an exception or ^C included; finish() has usually done it already.
+		atexit.register(shutil.rmtree, scratch, True)
+	server_dir, talk = scratch / "server", scratch / "talk"
+	for d in (server_dir / "mods", server_dir / "config", server_dir / ".fabric", talk / "mods"):
+		d.mkdir(parents=True)
+	# What the launcher fetches once and only reads after: shared through the cache.
+	shared = CACHE / f"server-{mc}-{loader}"
+	for part in ("libraries", "versions", ".fabric/server"):
+		(shared / part).mkdir(parents=True, exist_ok=True)
+		(server_dir / part).symlink_to(shared / part)
+	loom_server = pathlib.Path.home() / f".gradle/caches/fabric-loom/{mc}/minecraft-server.jar"
+	server_jar = loom_server if loom_server.exists() else shared / f"server-{mc}.jar"
+	(server_dir / "fabric-server-launcher.properties").write_text(f"serverJar={server_jar}\n")
+	(server_dir / "eula.txt").write_text("eula=true\n")
+	props = {"server-ip": "127.0.0.1", "server-port": str(port), "online-mode": "false", "enforce-secure-profile": "false",
+		"motd": "mc-look", "view-distance": "8", "simulation-distance": "6", "spawn-protection": "16", "enable-rcon": "false",
+		"enable-query": "false", "sync-chunk-writes": "false",
+		# 26.4 writes white-list=true into a fresh server.properties, and the client was turned away.
+		"white-list": "false", "enforce-whitelist": "false"}
+	for line in args.property:
+		key, _, value = line.partition("=")
+		props[key] = value
+	(server_dir / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
+	shutil.copy(fabric_api_jar(api), server_dir / "mods")
+	for mod in server_mods:
+		shutil.copy(mod.jar, server_dir / "mods")
+	for mod in client_mods:
+		shutil.copy(mod.jar, talk / "mods")
+	for item in args.config:
+		src = pathlib.Path(item).expanduser()
+		if src.is_dir():
+			shutil.copytree(src, server_dir / "config", dirs_exist_ok=True)
+		else:
+			shutil.copy(src, server_dir / "config" / src.name)
+	for spec in args.sets:
+		apply_set(server_dir / "config", spec)
+	(talk / "look.properties").write_text(
+		f"address=127.0.0.1:{port}\nwaitSeconds={args.wait}\nshots={','.join(shots)}\njoinSeconds=180\n")
+
+	run_id = f"{os.getpid()}-{int(time.time())}"
+	server = Server(server_dir, scratch / "server.log", f"mc-look-{run_id}-server")
+	# Registered after the scratch folder's removal, so it runs before it: a server is never left up.
+	atexit.register(server.stop)
+	client = None
+	taken, failed = [], []
+	client_log = mods[HOST].folder / "build/run/clientGameTest/logs/latest.log"
+	try:
+		print(f"Server: Minecraft {mc}, Loader {loader}, Fabric API {api}, on 127.0.0.1:{port}, with "
+			+ ", ".join(m.name for m in server_mods))
+		print("Client: " + ", ".join([HOST] + [m.name for m in client_mods]))
+		server.start(["java", "-Xmx1536m", "-XX:+UseSerialGC", "-jar", str(launcher), "nogui"])
+		if not server.wait_for(r"\]: Done \(", 600):
+			failed.append("the server did not start (see server.log)")
+			return finish(out, scratch, server_dir, client_log, started, taken, failed, args.keep, server)
+		for text in args.before:
+			server.command(text)
+		if args.op:
+			# Before the join, so whatever a mod decides as a player arrives sees an operator. A test
+			# client is always Player0 (Fabric's dev launch names it); a different name is opped as
+			# it joins, below.
+			server.command(f"op {TEST_PLAYER}")
+
+		env = dict(os.environ, MC_LOOK=str(talk), MC_LOOK_SRC=str(LOOK_SRC), MC_LOOK_OUT=str(talk), ALSOFT_DRIVERS="null")
+		jvm = properties(mods[HOST].folder / "gradle.properties").get("org.gradle.jvmargs", "-Xmx1G")
+		command = fenced(f"mc-look-{run_id}-client", ["./gradlew", "--no-daemon", f"-Dorg.gradle.jvmargs={jvm}", "-I", str(LOOK_INIT),
+			":runClientGameTest", "-Ppictures", f"-Ptest.addMods={talk / 'mods'}", "-Ptest.only=mc-look", "--console=plain"], "5G")
+		if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+			command = ["xvfb-run", "-a", "-s", "-screen 0 2048x1152x24"] + command
+		print("Starting the client (a Gradle build of Pandorical, then the game)")
+		gradle_log = open(scratch / "gradle.log", "w")
+		client = subprocess.Popen(command, cwd=mods[HOST].folder, env=env, stdout=gradle_log, stderr=subprocess.STDOUT)
+		status, seen = talk / "status", 0
+		deadline = time.time() + 1500
+		while True:
+			done = client.poll() is not None
+			lines = status.read_text().splitlines() if status.exists() else []
+			for line in lines[seen:]:
+				print(f"  client: {line}")
+				word, _, rest = line.partition(" ")
+				if word == "joined":
+					player = rest.strip()
+					if args.op and player != TEST_PLAYER:
+						server.command(f"op {player}")
+					for text in args.after:
+						server.command(text.replace("{player}", player))
+					(talk / "go").write_text("go\n")
+				elif word == "shot":
+					taken.append(pathlib.Path(rest.split(" ", 1)[0]))
+				elif word == "failed":
+					failed.append(f"client: {rest}")
+			seen = len(lines)
+			if done:
+				break
+			if time.time() > deadline:
+				failed.append("the client took over 25 minutes")
+				break
+			time.sleep(1)
+		if client.poll() is None:
+			client.terminate()
+		code = client.wait()
+		gradle_log.close()
+		if code != 0 and not failed:
+			failed.append(f"the client run failed (exit {code}); the end of its Gradle output:\n"
+				+ (scratch / "gradle.log").read_text(errors="replace")[-3000:])
+	finally:
+		if client is not None and client.poll() is None:
+			client.kill()
+		subprocess.run(["systemctl", "--user", "stop", f"mc-look-{run_id}-client.scope"], stderr=subprocess.DEVNULL)
+	return finish(out, scratch, server_dir, client_log, started, taken, failed, args.keep, server)
+
+
+def finish(out, scratch, server_dir, client_log, started, taken, failed, keep, server):
+	server.stop()
+	out.mkdir(parents=True, exist_ok=True)
+	shutil.copy(scratch / "server.log", out / "server.log")
+	if (scratch / "gradle.log").exists():
+		shutil.copy(scratch / "gradle.log", out / "gradle.log")
+	if client_log.exists() and client_log.stat().st_mtime > started:
+		shutil.copy(client_log, out / "client.log")
+	# What the server said about the player: the join, a kick and why.
+	for line in (out / "server.log").read_text(errors="replace").splitlines():
+		if re.search(r"joined the game|left the game|lost connection|Disconnecting|kicked|ERROR\]", line):
+			print(f"  server: {line[:300]}")
+	kept = []
+	for shot in taken:
+		if shot.exists():
+			dest = out / shot.name
+			shutil.copy(shot, dest)
+			kept.append(dest)
+	if keep:
+		print(f"Scratch server kept at {server_dir}")
+	else:
+		shutil.rmtree(scratch, ignore_errors=True)
+	for problem in failed:
+		print(f"mc-look: {problem}", file=sys.stderr)
+	if not kept and not failed:
+		failed.append("no pictures were taken")
+		print("mc-look: no pictures were taken", file=sys.stderr)
+	print(f"Logs in {out}")
+	for path in kept:
+		print(path)
+	return 1 if failed else 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

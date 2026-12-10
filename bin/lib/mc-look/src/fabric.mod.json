@@ -1,0 +1,15 @@
+{
+	"schemaVersion": 1,
+	"id": "mc-look",
+	"version": "1.0.0",
+	"name": "mc-look",
+	"description": "mc-look's client half: joins a scratch server and takes its pictures.",
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": ["mclook.Look"]
+	},
+	"depends": {
+		"fabric-client-gametest-api-v1": "*"
+	}
+}

@@ -1,0 +1,30 @@
+// mc-look's client half, built inside the host mod's own build for one run, never written into its
+// tree: compiled against the host's gametest classpath (the game's client classes and Fabric's client
+// gametest API, the same as any suite gametest), packed into MC_LOOK_OUT/mods/mc-look.jar, which
+// runClientGameTest then loads through -Ptest.addMods. Applied with -I, so nothing outside the run
+// knows it exists.
+def src = System.getenv('MC_LOOK_SRC')
+def out = System.getenv('MC_LOOK_OUT')
+if (src && out) {
+	rootProject { p ->
+		p.afterEvaluate {
+			if (p.extensions.findByName('sourceSets')?.findByName('gametest') == null) {
+				throw new GradleException("mc-look: ${p.name} has no gametest source set to build against")
+			}
+			def classes = p.tasks.register('mcLookClasses', JavaCompile) {
+				source = p.fileTree(src) { include '**/*.java' }
+				classpath = p.sourceSets.gametest.compileClasspath
+				destinationDirectory = new File(out, 'classes')
+				options.release = 25
+				options.encoding = 'UTF-8'
+			}
+			def jar = p.tasks.register('mcLookJar', Jar) {
+				from(classes)
+				from(src) { include 'fabric.mod.json' }
+				destinationDirectory = new File(out, 'mods')
+				archiveFileName = 'mc-look.jar'
+			}
+			p.tasks.named('runClientGameTest') { dependsOn jar }
+		}
+	}
+}
