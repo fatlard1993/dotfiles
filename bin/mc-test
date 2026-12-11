@@ -533,6 +533,9 @@ PY
 		# on a quiet box, and a round of two that ran out at nine minutes looked like a hang.
 		local limit=$((300 + 120 * ${#left[@]}))
 		((limit < 900)) && limit=900
+		for m in "${left[@]}"; do
+			((limit < 60 * $(minutes_of "$m"))) && limit=$((60 * $(minutes_of "$m")))
+		done
 		if GRADLE_TIMEOUT="$limit" gradle "$HOST" :runClientGameTest -Ptest.level="$level" -Ptest.heap="$SHARED_HEAP" \
 				-Ptest.addMods="$dir" -Ptest.only="$(IFS=,; echo "${only[*]}")" > "$logs/shared.$round.log" 2>&1; then
 			cp "$log" "$logs/shared.$round.game.log" 2> /dev/null; test_times "$log" "$logs/.round-start"
@@ -751,6 +754,14 @@ shared_server() {
 	cp "$logs/server.log" "$logs/shared.server.game.log" 2> /dev/null
 }
 
+# How long one mod's tests may run, in minutes: twenty, or its gradle.properties' mc_test.minutes
+# for a suite that needs longer (learning-blocks' full tests ran past twenty on a loaded box).
+minutes_of() {
+	local m
+	m=$(sed -nE 's/^[[:space:]]*mc_test\.minutes[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$SUITE/$1/gradle.properties" 2> /dev/null | tail -1)
+	echo "${m:-20}"
+}
+
 # One mod in a game of its own, as mc-test always did: a client, or for a mod with server tests a
 # headless server (Loom makes runClientGameTest only when client gametests are enabled, and a server
 # mod's client tests are pictures, which this never runs).
@@ -758,15 +769,17 @@ one() {
 	local mod="$1"
 	local task=:runClientGameTest
 	[[ "$(kind "$mod")" == server ]] && task=:runGameTest
-	GRADLE_TIMEOUT=1200 gradle "$mod" $task -Ptest.level="$level" > "$logs/$mod.log" 2>&1
+	local minutes
+	minutes=$(minutes_of "$mod")
+	GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" $task -Ptest.level="$level" > "$logs/$mod.log" 2>&1
 	case $? in
 		0) echo "PASS  $mod" ;;
 		# timeout's own exit: a run that hangs logs no exception, so the report says so instead.
-		124) echo "Timed out: still running after the 20-minute limit" >> "$logs/$mod.log"; echo "FAIL  $mod" ;;
+		124) echo "Timed out: still running after the $minutes-minute limit" >> "$logs/$mod.log"; echo "FAIL  $mod" ;;
 		*) echo "FAIL  $mod" ;;
 	esac
 }
-export -f one gradle kind
+export -f one gradle kind minutes_of
 export level logs MARKER SUITE
 
 # The shared client needs Pandorical's test kit to forward the mods folder and the filter to the game.
