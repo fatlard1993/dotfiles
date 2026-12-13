@@ -11,14 +11,10 @@ StartLimitBurst=10
 
 [Service]
 WorkingDirectory=%h/minecraft-server
-# ender is a bun script: its shebang is `#!/usr/bin/env bun`, so an absolute path to ender
-# is not enough - the interpreter still has to be found, and a user unit gets systemd's
-# PATH, which has no ~/.bun/bin. Without this the unit exits 127 on env: 'bun' not found.
-Environment=PATH=%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # ender picks the runtime the pinned version asks for and fetches
 # it if this machine has no matching major, and reads the heap from the instance - so this
 # start does network work, which is why the restarts are bounded rather than endless.
-ExecStart=%h/.bun/bin/ender server start suite-server
+ExecStart=%h/.local/bin/ender server start suite-server
 # The server saves and exits cleanly on SIGTERM (systemd's default stop signal), which
 # surfaces as 143 (128+15). ender installs no signal handler of its own; systemd's default
 # KillMode=control-group signals the whole cgroup, so the JVM gets the TERM and saves.

@@ -43,7 +43,7 @@ joinServer=()
 # any settings run where a mouse is already in hand.
 [[ $1 == --menu ]] && joinServer=()
 
-# Absolute paths for both: ender lives in ~/.bun/bin, but gamemoderun is
+# Absolute paths for both: ender lives in ~/.local/bin, but gamemoderun is
 # /usr/games, which is missing from plenty of launching contexts - the same
 # trap startup.d/steam-bigpicture hit with the steam binary.
 #
@@ -54,14 +54,14 @@ joinServer=()
 # discards ender's output, so a missing launcher or instance is a tile that flashes and
 # returns to the library with nothing said. notify-send may not surface in a Big Picture
 # session, so the journal gets it too.
-if [[ ! -x $HOME/.bun/bin/ender ]]; then
+if [[ ! -x $HOME/.local/bin/ender ]]; then
 	notify-send "Minecraft" "ender is not set up on this machine yet. Run dot-update." 2>/dev/null
-	logger -t minecraft-couch "ender is not installed - dot-update.d/minecraft clones and links it"
+	logger -t minecraft-couch "ender is not installed - dot-update.d/minecraft installs the release"
 
 	exit 1
 fi
 
-if ! $HOME/.bun/bin/ender ls --names 2>/dev/null | grep -qxF couch; then
+if ! $HOME/.local/bin/ender ls --names 2>/dev/null | grep -qxF couch; then
 	notify-send "Minecraft" "The couch instance is not set up yet. Run dot-update." 2>/dev/null
 	logger -t minecraft-couch "no 'couch' instance - see dot-update.d/minecraft"
 
@@ -69,4 +69,4 @@ if ! $HOME/.bun/bin/ender ls --names 2>/dev/null | grep -qxF couch; then
 fi
 
 # --update: the house pack is read again first, so the couch is never a release behind it
-exec /usr/games/gamemoderun $HOME/.bun/bin/ender launch couch --update $joinServer
+exec /usr/games/gamemoderun $HOME/.local/bin/ender launch couch --update $joinServer

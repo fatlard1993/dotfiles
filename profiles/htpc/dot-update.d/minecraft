@@ -7,7 +7,7 @@ source "$HOME/.dotfiles/bin/lib/minecraft"
 # nothing runs a jar that did not come out of a green suite build.
 mcDir=$HOME/minecraft-server
 
-mcEnsureEnder || return 1
+mcEnsureEnderRelease || return 1
 
 mcEnsureInstance suite-server $mcServerPack $mcDir server || {
 	echo "  The suite-server instance could not be set up" >&2
