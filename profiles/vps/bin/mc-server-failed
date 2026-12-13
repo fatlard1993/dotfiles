@@ -19,6 +19,10 @@ stamp=$(date +%Y%m%d-%H%M%S)
 
 cd $serverDir || exit 1
 
+# OnFailure fires on every failed exit, a crash systemd is about to restart included. That crash is
+# server-issues' to report from inside the game; this is only for the start systemd gave up on.
+[[ $(systemctl --user show minecraft-server.service -p SubState --value) == auto-restart ]] && exit 0
+
 # The lines that say why, without the stack frames under them.
 excerpt=$(grep -E 'ERROR|Exception|Caused by|requires|Fix:|Incompatible|FATAL' $gameLog 2>/dev/null | head -25)
 [[ -n $excerpt ]] || excerpt=$(tail -25 $gameLog 2>/dev/null)
