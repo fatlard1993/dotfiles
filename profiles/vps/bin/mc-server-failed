@@ -103,6 +103,20 @@ A start failure comes before any mod runs, so it is most often a mod needing a l
 
 Finish with a short account for whoever joins: why it failed, what you did, and whether the server is up now."
 
+# As server-issues does with crashes: trouble within the hour of a session the server started goes to
+# that session, so a crash loop and the start failure it ends in are one investigation.
+sessions=$serverDir/server-issues-sessions.json
+ongoing=$(jq -r --arg since "$(date -d '-60 min' -Iseconds)" \
+	'[.sessions[]? | select(.startedBy == "the server" and .at > $since)] | last | .id // empty' $sessions 2>/dev/null)
+
+if [[ -n $ongoing ]] && curl -fsS --max-time 20 -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' \
+	--data-binary "$(jq -nc --arg text "The server has now failed to start ten times in ten minutes and systemd gave up. $outcome
+The log says:
+$excerpt" '{text: $text}')" "$paudeUrl/api/sessions/$ongoing/prompt" > /dev/null; then
+	echo "paude session $ongoing, already on it, was told"
+	exit 0
+fi
+
 body=$(jq -nc --arg text $briefing '{text: $text}')
 session=$(curl -fsS --max-time 20 -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' \
 	--data-binary $body "$paudeUrl/api/projects/$project/sessions" | jq -r '.id // empty')
@@ -111,6 +125,10 @@ if [[ -n $session ]]; then
 	curl -fsS --max-time 10 -X PUT -H "authorization: Bearer $token" -H 'content-type: application/json' \
 		--data-binary "$(jq -nc --arg name "Start failed: $(date '+%Y-%m-%d %H:%M')" '{name: $name}')" \
 		"$paudeUrl/api/sessions/$session/name" > /dev/null
+	# A server started again by a rollback above may write this file over, losing only this entry.
+	jq --arg id $session --arg at "$(date -Iseconds)" \
+		'.sessions += [{id: $id, startedBy: "the server", about: "a start failure", at: $at}]' $sessions > $sessions.new \
+		&& mv $sessions.new $sessions
 	echo "paude session $session is looking into it"
 else
 	echo "The failure went to no paude session; bug report #$number has it" >&2
