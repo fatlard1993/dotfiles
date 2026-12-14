@@ -5,6 +5,11 @@ echo "Linking dunst config"
 mkdir -p $HOME/.config/dunst
 ln -sf $HOME/.dotfiles/ubuntu/dunst/dunstrc $HOME/.config/dunst/
 
+# A machine's own overrides are drop-ins dunst reads after dunstrc
+rm -f $HOME/.config/dunst/dunstrc.d/*(N@)
+mkdir -p $HOME/.config/dunst/dunstrc.d
+for file in $profilePath/dunst/*.conf(N); ln -sf $file $HOME/.config/dunst/dunstrc.d/
+
 # dunst only reads its config at startup, so bounce it to apply changes -
 # but it MUST be relaunched here, not just killed. The old version of this
 # file guarded with -f against what is actually a directory, so it pkill'd
