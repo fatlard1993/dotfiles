@@ -100,8 +100,39 @@ def discover():
 	return mods
 
 
+def providers(mod):
+	"""The siblings a mod compiles against, as its build.gradle names them: ../<mod>/gradle.properties."""
+	try:
+		text = (mod.folder / "build.gradle").read_text()
+	except OSError:
+		return []
+	return sorted(set(re.findall(r"\.\./([a-z0-9-]+)/gradle\.properties", text)))
+
+
+def build_order(todo):
+	"""Providers before what compiles against them, as mc-build orders a run. By name, a stale
+	provider sorting after its dependent fails the dependent, which reads as a broken mod."""
+	by_name = {m.name: m for m in todo}
+	ordered, done, visiting = [], set(), set()
+
+	def visit(mod):
+		if mod.name in done or mod.name in visiting:
+			return
+		visiting.add(mod.name)
+		for name in providers(mod):
+			if name in by_name:
+				visit(by_name[name])
+		visiting.discard(mod.name)
+		done.add(mod.name)
+		ordered.append(mod)
+
+	for mod in todo:
+		visit(mod)
+	return ordered
+
+
 def build_stale(mods):
-	todo = [m for m in mods if stale(m)]
+	todo = build_order([m for m in mods if stale(m)])
 	if not todo:
 		print("All jars are newer than their sources")
 		return 0
