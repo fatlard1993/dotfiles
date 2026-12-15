@@ -1,0 +1,36 @@
+#!/bin/zsh
+# Each suite mod's GitHub About line, kept to its fabric.mod.json description.
+#
+#   mc-about           list the repos whose About line says something else
+#   mc-about --apply   set those lines from the mods
+#
+# The release cannot keep them: it runs on each repo's own Actions token, which may not edit a
+# repository's About. The line carries the description with a full stop, which the mods leave off.
+
+set -uo pipefail
+SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
+OWNER=fatlard1993
+apply=0
+[[ "${1:-}" == "--apply" ]] && apply=1
+
+about=$(gh repo list "$OWNER" -L 1000 --json name,description -q '.[] | [.name, (.description // "")] | @tsv') || exit 1
+typeset -A on_github
+while IFS=$'\t' read -r name line; do on_github[$name]=$line; done <<< "$about"
+
+stale=0
+for json in "$SUITE"/*/src/main/resources/fabric.mod.json; do
+	mod=${${json#$SUITE/}%%/*}
+	(( ${+on_github[$mod]} )) || continue
+	wanted="$(jq -r '.description // empty' "$json")"
+	[[ -z "$wanted" ]] && continue
+	wanted="${wanted%.}."
+	[[ "${on_github[$mod]}" == "$wanted" ]] && continue
+	stale=$((stale + 1))
+	print -r -- "$mod"
+	print -r -- "  github: ${on_github[$mod]}"
+	print -r -- "  mod:    $wanted"
+	(( apply )) && gh repo edit "$OWNER/$mod" --description "$wanted" >/dev/null && print "  set"
+done
+(( stale )) || print "every About line matches its mod"
+(( stale && !apply )) && print "\n$stale to set: mc-about --apply"
+exit 0
