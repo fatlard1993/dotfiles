@@ -28,9 +28,12 @@ mcServerAddress() {
 # good deal less card than that.
 mcSuitePack=gist:a1db98319884288ad3d83a0db854291f
 
-# The pack the house server follows (justfatpack-server): the suite's server mods, and Geyser
-# and Floodgate for Bedrock players, as released. The server reads it each time it starts.
+# The pack the house server follows (justfatpack-server): the suite's server mods and the outside
+# mods that keep a server healthy, as released. The server reads it each time it starts.
 mcServerPack=gist:7e4eee2b11c998a93c0e3f661bb2a06c
+# The singleplayer pack: the suite and the client mods for a world of one's own, less what only a
+# public server needs (mc-packs writes all three).
+mcSinglePack=gist:707aecacd1ccc1c42b6b1d48c5a4aed7
 
 # A field of an ender pack on a gist (minecraft, loader, loaderVersion): the pack is the only place
 # the house's game version is written, and following it is what moves an instance. Asked anonymously:

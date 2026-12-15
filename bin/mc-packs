@@ -3,7 +3,7 @@
 #
 #   mc-packs                 write the three packs and show how each differs from its gist
 #   mc-packs --list          each suite mod and the packs it is in
-#   mc-packs --publish <p>   put pack <p> (client, server or singleplayer) in its gist
+#   mc-packs --publish <p>   put pack <p> (client, server or singleplayer), and its readme, in its gist
 #
 # A suite mod's packs come from its own fabric.mod.json, the way mc-where files it:
 #   pandorical                  client, server and singleplayer
@@ -82,7 +82,17 @@ case ${1:-} in
 		[[ -n ${GIST[$pack]:-} ]] || { print -u2 "no gist for pack '$pack' (mcSinglePack etc. in bin/lib/minecraft)"; exit 2 }
 		write_packs
 		dir=$(mktemp -d) && cp "$OUT/$pack.json" "$dir/ender.pack.json"
-		gh gist edit "${GIST[$pack]#gist:}" -f ender.pack.json "$dir/ender.pack.json" && print "published $pack to ${GIST[$pack]}"
+		gh gist edit "${GIST[$pack]#gist:}" -f ender.pack.json "$dir/ender.pack.json" || exit 1
+		# Its readme too: ender reads only the pack file, and the readme is for whoever opens the link.
+		if [[ -f "$PRIV/packs/$pack.md" ]]; then
+			cp "$PRIV/packs/$pack.md" "$dir/README.md"
+			if gh api "gists/${GIST[$pack]#gist:}" --jq '.files | has("README.md")' | grep -q true; then
+				gh gist edit "${GIST[$pack]#gist:}" -f README.md "$dir/README.md" || exit 1
+			else
+				gh gist edit "${GIST[$pack]#gist:}" -a "$dir/README.md" || exit 1
+			fi
+		fi
+		print "published $pack to ${GIST[$pack]}"
 		rm -rf "$dir"
 		;;
 	"")
