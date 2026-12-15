@@ -7,7 +7,7 @@
 The suite's text joins with colons, commas and full stops, not dashes. A mod's lang file is checked
 by its game tests; text in its code is not, as only a reading tells a dash in a sentence from a
 minus in a sum. So this is a reading list, not a gate: each string literal holding an em or en dash,
-or a hyphen between words, outside comments, log calls and messages tagged for developers ([pandorical] ...).
+a hyphen between words, or a string that is only a spaced dash, joining two others, outside comments, log calls and messages tagged for developers ([pandorical] ...).
 """
 import glob, os, re, sys
 
@@ -25,7 +25,8 @@ for mod in mods:
                     continue
                 for match in literal.finditer(line):
                     text = match.group(1)
-                    if "{}" in text or text.startswith("[") or not re.search(r"[a-z]{2}", text) or not dash.search(text):
+                    separator = re.fullmatch(r"\s+[-\u2014\u2013]\s+|\s*(\\u2014|\\u2013|[\u2014\u2013])\s*", text)
+                    if not separator and ("{}" in text or text.startswith("[") or not re.search(r"[a-z]{2}", text) or not dash.search(text)):
                         continue
                     found += 1
                     print(f"{os.path.relpath(path, suite)}:{number}: {text[:140]}")
