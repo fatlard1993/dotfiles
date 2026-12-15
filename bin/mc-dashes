@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Dashes in what the suite's mods show players, written into their Java code.
+
+  mc-dashes            the whole suite
+  mc-dashes <mod>...   the mods named
+
+The suite's text joins with colons, commas and full stops, not dashes. A mod's lang file is checked
+by its game tests; text in its code is not, as only a reading tells a dash in a sentence from a
+minus in a sum. So this is a reading list, not a gate: each string literal holding an em or en dash,
+or a hyphen between words, outside comments, log calls and messages tagged for developers ([pandorical] ...).
+"""
+import glob, os, re, sys
+
+suite = os.environ.get("MINECRAFT_SUITE", os.path.expanduser("~/Projects/minecraft"))
+mods = sys.argv[1:] or sorted(d for d in os.listdir(suite) if os.path.isdir(os.path.join(suite, d, "src")))
+literal = re.compile(r'"((?:[^"\\]|\\.)+)"')
+dash = re.compile(r"[—–]|\\u2014|\\u2013|[A-Za-z.,!?\"]\s+-\s+[A-Za-z/\"]|^\s*-\s+[a-z]|\s-\s+$")
+logged = re.compile(r"LOGGER|\.(warn|info|error|debug|trace)\(")
+found = 0
+for mod in mods:
+    for path in sorted(glob.glob(f"{suite}/{mod}/src/main/**/*.java", recursive=True) + glob.glob(f"{suite}/{mod}/src/client/**/*.java", recursive=True)):
+        with open(path, errors="ignore") as source:
+            for number, line in enumerate(source, 1):
+                if line.strip().startswith(("//", "*", "/*")) or logged.search(line):
+                    continue
+                for match in literal.finditer(line):
+                    text = match.group(1)
+                    if "{}" in text or text.startswith("[") or not re.search(r"[a-z]{2}", text) or not dash.search(text):
+                        continue
+                    found += 1
+                    print(f"{os.path.relpath(path, suite)}:{number}: {text[:140]}")
+print("no dashes in the code's text" if not found else f"\n{found} to read")
