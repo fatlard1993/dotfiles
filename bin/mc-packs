@@ -1,0 +1,97 @@
+#!/bin/zsh
+# The house packs, written from the mods rather than kept by hand.
+#
+#   mc-packs                 write the three packs and show how each differs from its gist
+#   mc-packs --list          each suite mod and the packs it is in
+#   mc-packs --publish <p>   put pack <p> (client, server or singleplayer) in its gist
+#
+# A suite mod's packs come from its own fabric.mod.json, the way mc-where files it:
+#   pandorical                  client, server and singleplayer
+#   environment "client"        client and singleplayer
+#   anything else               server and singleplayer
+# and a mod whose place is not that says so under custom.suite:
+#   "custom": { "suite": { "packs": ["server"], "optional": true, "description": "...", "default": true } }
+# packs overrides the derived list (an empty list keeps a mod out of every pack); optional makes it
+# the player's choice, described by description or else the mod's own.
+#
+# Mods from outside the suite are named in $MINECRAFT_PRIV/packs/external.json, one entry per spec and
+# set of packs, with what ender takes beside it (version, optional, description, default). Each pack's
+# head (name, summary, versions, memory) is $MINECRAFT_PRIV/packs/<pack>.json.
+
+set -uo pipefail
+SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
+PRIV="${MINECRAFT_PRIV:-$HOME/.priv-config/minecraft}"
+OUT="${MC_PACKS_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/mc-packs}"
+PACKS=(client server singleplayer)
+source "$HOME/.dotfiles/bin/lib/minecraft" 2>/dev/null
+typeset -A GIST=(client "${mcSuitePack:-}" server "${mcServerPack:-}" singleplayer "${mcSinglePack:-}")
+
+manifest() {
+	local m
+	for m in "$SUITE/$1/src/main/resources/fabric.mod.json" "$SUITE/$1/src/client/resources/fabric.mod.json"; do
+		[[ -f $m ]] && { print $m; return 0 }
+	done
+	return 1
+}
+
+# One JSON object per suite mod: id, packs, and the ender entry it is written as.
+suite_entries() {
+	local dir mod file
+	for dir in "$SUITE"/*/; do
+		mod=${${dir%/}:t}
+		file=$(manifest $mod) || continue
+		jq -c --arg mod $mod '
+			(.custom.suite // {}) as $s
+			| (if $mod == "pandorical" then ["client", "server", "singleplayer"]
+			   elif (.environment // "*") == "client" then ["client", "singleplayer"]
+			   else ["server", "singleplayer"] end) as $derived
+			| ("gh:fatlard1993/" + $mod) as $spec
+			| { id: $mod, packs: ($s.packs // $derived),
+			    entry: (if $s.optional then
+			              { spec: $spec, optional: true, description: ($s.description // .description) }
+			              + (if $s.default then { default: true } else {} end)
+			            else $spec end) }' $file
+	done
+}
+
+write_packs() {
+	mkdir -p "$OUT"
+	local suite pack
+	suite=$(suite_entries | jq -s 'sort_by(if .id == "pandorical" then "" else .id end)')
+	for pack in $PACKS; do
+		jq -n --arg pack $pack --argjson suite "$suite" \
+			--slurpfile head "$PRIV/packs/$pack.json" --slurpfile ext "$PRIV/packs/external.json" '
+			$head[0] + { mods: (
+				[$suite[] | select(.packs | index($pack)) | .entry]
+				+ [$ext[0][] | select(.packs | index($pack)) | del(.packs)
+				   | if keys == ["spec"] then .spec else . end]) }' > "$OUT/$pack.json"
+	done
+}
+
+# Compared as sets: the order of mods carries nothing.
+NORMAL='.mods |= sort_by(tostring)'
+live() { gh api "gists/${1#gist:}" --jq '.files["ender.pack.json"].content' 2>/dev/null }
+
+case ${1:-} in
+	--list)
+		suite_entries | jq -r '"\(.id)\t\(.packs | join(" "))\(if (.entry | type) == "object" then "\t(optional)" else "" end)"' \
+			| sort | column -t -s $'\t'
+		;;
+	--publish)
+		pack=${2:-}
+		[[ -n ${GIST[$pack]:-} ]] || { print -u2 "no gist for pack '$pack' (mcSinglePack etc. in bin/lib/minecraft)"; exit 2 }
+		write_packs
+		dir=$(mktemp -d) && cp "$OUT/$pack.json" "$dir/ender.pack.json"
+		gh gist edit "${GIST[$pack]#gist:}" -f ender.pack.json "$dir/ender.pack.json" && print "published $pack to ${GIST[$pack]}"
+		rm -rf "$dir"
+		;;
+	"")
+		write_packs
+		for pack in $PACKS; do
+			print "== $pack ($(jq '.mods | length' "$OUT/$pack.json") mods) -> $OUT/$pack.json"
+			if [[ -z ${GIST[$pack]:-} ]]; then print "   no gist yet"; continue; fi
+			diff <(live ${GIST[$pack]} | jq -S "$NORMAL") <(jq -S "$NORMAL" "$OUT/$pack.json") | sed 's/^/   /' || true
+		done
+		;;
+	*) print -u2 "usage: mc-packs [--list | --publish <client|server|singleplayer>]"; exit 2 ;;
+esac
