@@ -40,8 +40,10 @@ classify() {
 	local mod=$1 manifest env pandorical
 	# src/main's, never the first find turns up: src/gametest carries its own
 	# manifest, which depends on no pandorical and filed every mod as vanilla.
+	# A client-only mod keeps its manifest under src/client instead.
 	manifest="$mod/src/main/resources/fabric.mod.json"
-	[ -n "$manifest" ] || return 1
+	[[ -f $manifest ]] || manifest="$mod/src/client/resources/fabric.mod.json"
+	[[ -f $manifest ]] || return 1
 
 	env=$(jq -r '.environment // "*"' "$manifest" 2>/dev/null)
 	pandorical=$(jq -r '(.depends // {}) | has("pandorical")' "$manifest" 2>/dev/null)
@@ -52,7 +54,8 @@ classify() {
 	# do need.
 	if [[ $mod == pandorical ]]; then print framework
 	elif [[ $env == client ]]; then print client
-	elif shipped_to_clients "$mod"; then print both
+	elif [[ $(jq -r '(.custom.suite.packs // []) | (index("client") != null and index("server") != null)' "$manifest") == true ]] \
+		|| shipped_to_clients "$mod"; then print both
 	elif [[ $pandorical == true ]]; then print server-pandorical
 	else print server-vanilla
 	fi
@@ -73,8 +76,7 @@ if [[ ${1:-} == --packs ]]; then
 	misses=0
 	for dir in */; do
 		mod=${dir%/}
-		[[ -f $mod/src/main/resources/fabric.mod.json ]] || continue
-		kind=$(classify $mod)
+		kind=$(classify $mod) || continue
 		wantServer=0 wantClient=0
 		case $kind in
 			framework|both) wantServer=1 wantClient=1 ;;
