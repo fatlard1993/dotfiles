@@ -195,7 +195,10 @@ def combined_run(host, jars, suite_ids):
 	with tempfile.TemporaryDirectory(prefix="mc-smoke-") as extra:
 		for jar in jars:
 			shutil.copy(jar, extra)
-		env = dict(os.environ, JAVA_TOOL_OPTIONS=f"-Dfabric.addMods={extra}", ALSOFT_DRIVERS="null")
+		# Kept with the caller's own, so a run can stand in a version:
+		# -Dfabric.debug.replaceVersion=pandorical:<next> loads mods that already need the coming Pandorical.
+		options = (os.environ.get("JAVA_TOOL_OPTIONS", "") + f" -Dfabric.addMods={extra}").strip()
+		env = dict(os.environ, JAVA_TOOL_OPTIONS=options, ALSOFT_DRIVERS="null")
 		# The same fence mc-test puts round a client: a hard memory ceiling, and first in line
 		# for the OOM killer, so a runaway test dies before the house server does.
 		# A scope of its own name, stopped however the run ends: a time limit kills Gradle but not
