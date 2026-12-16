@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Keep every mod in the suite current on Modrinth and CurseForge, from the vps where the suite is
-# developed, once a week (mc-publish-weekly.timer, linked by dot-update.d/mod-suite):
+# Keep every mod in the suite current on CurseForge, and each repository's About line in step, from
+# the vps where the suite is developed, once a week (mc-publish-weekly.timer, linked by
+# dot-update.d/mod-suite):
 #
-#   mc-publish-batch            upload each mod's newest release to Modrinth and CurseForge, where
-#                               that store lacks it, and keep each Modrinth page's signpost, icon
-#                               and gallery in step
+#   mc-publish-batch            upload each mod's newest release to CurseForge where it lacks it,
+#                               and set each GitHub About line to the mod's description
 #   mc-publish-batch --dry-run  say what it would do
 #
-# Every mod has its Modrinth project, so creating them is no longer part of a run; mc-publish
-# --create MOD still makes one by hand.
+# Modrinth is left out: on 2026-11-25 its moderators rejected every project, listed ones included,
+# with no reason given, and the owner let it go rather than chase them. mc-publish still works it
+# by hand, should that change.
 #
 # Weekly, and only the newest version: the nightly release bumps versions far oftener than a store
 # page needs, and each CurseForge file waits in moderation. The jar uploaded is the one the mod's
@@ -50,13 +51,7 @@ run() {
 
 echo "== $(date '+%Y-%m-%d %H:%M %Z')"
 
-# Uploads first: a page's signpost names the newest release's home, and each upload is the week's news
-run mc-publish --upload --all $DRY
 run mc-cf-publish --upload --all $DRY
-
-for step in --sync --icon --gallery; do
-	run mc-publish "$step" --all $DRY
-done
 
 # Each repository's About line, the one the ender index shows, to the line its store pages open with
 run mc-publish --about --all $DRY
