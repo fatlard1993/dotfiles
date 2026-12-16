@@ -53,6 +53,16 @@ ender server offline suite-server > /dev/null || echo "  suite-server would not 
 # running one implies accepting it.
 [[ -f $mcDir/eula.txt ]] || echo "eula=true" > $mcDir/eula.txt
 
+# What the server says in its own voice (Pandorical's house file) is kept in priv-config, so an edit
+# there is what players read after the next restart, and a rebuilt box says it again.
+houseKept=$HOME/.priv-config/minecraft/house.json
+houseServed=$mcDir/config/pandorical/house.json
+if [[ -f $houseKept ]]; then
+	mkdir -p ${houseServed:h}
+	[[ -L $houseServed || ! -e $houseServed ]] && ln -sf $houseKept $houseServed
+	[[ $houseServed -ef $houseKept ]] || echo "  $houseServed is not priv-config's house file, so the server says something else" >&2
+fi
+
 # Captured before the units are relinked. After a daemon-reload systemctl reports the new
 # unit's ExecStart, not what the running process was started with, so asking afterwards
 # cannot tell a pre-cutover server from a post-cutover one - which is how the run that was
