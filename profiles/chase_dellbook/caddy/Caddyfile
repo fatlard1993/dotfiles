@@ -11,6 +11,23 @@
 	reverse_proxy 127.0.0.1:8044
 }
 
+# Plain HTTP only offers Caddy's certificate, to a phone that doesn't trust it yet (paude's /trust page): HTTPS would
+# greet it with a warning first. Anything else goes on to HTTPS, as Caddy would send it anyway.
+http://{{HOST}}.local, http://{{IP}} {
+	handle /certificate.crt {
+		reverse_proxy 127.0.0.1:8044
+	}
+
+	handle / {
+		rewrite * /trust
+		reverse_proxy 127.0.0.1:8044
+	}
+
+	handle {
+		redir https://{host}{uri} 308
+	}
+}
+
 # What paude's sessions share, on an origin of its own so a shared app can't act as you on paude
 {{HOST}}.local:8444, {{IP}}:8444 {
 	tls internal

@@ -6,8 +6,8 @@ source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
 # <hostname>.local, since logging in needs HTTPS and paude itself only listens on the laptop. paude is a
 # development install here (sh scripts/install.sh --dev from ~/Projects/paude), so this only puts Caddy in front.
 #
-# Not done here, because it needs the phone: trusting Caddy's certificate on it, once. The certificate is copied to
-# ~/caddy-root.crt to send it from.
+# Not done here, because it needs the phone: trusting Caddy's certificate on it, once. Plain http://<hostname>.local
+# offers it (paude's /trust page), with the steps for that phone.
 
 command -v caddy > /dev/null || {
 	echo "  Caddy isn't installed (it's in this profile's aptfile); the phone can't reach paude until it is" >&2
@@ -65,6 +65,5 @@ for wait in {1..10}; do sudo test -f $rootCert && break; sleep 1; done
 if sudo test -f $rootCert && ! sudo cmp -s $rootCert $HOME/caddy-root.crt; then
 	sudo cat $rootCert > $HOME/caddy-root.crt
 	echo "  paude for the phone: https://$host.local (or https://$ip)"
-	echo "  Once per phone, trust ~/caddy-root.crt (iPhone: send it over, install the profile, then"
-	echo "  Settings > General > About > Certificate Trust Settings)"
+	echo "  Once per phone, open http://$host.local (or http://$ip) for its certificate and the steps to trust it"
 fi
