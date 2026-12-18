@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Make a mod's pictures the weight a README can carry.
+
+  mc-shots <picture>...                       each one, in place
+  mc-shots <picture> --crop LEFT,TOP,RIGHT,BOTTOM   cut to that box (pixels of the original) first
+
+A game scene is written as JPEG (<name>.jpg) and the original removed, unless a lossless PNG
+comes out smaller, as a flat page or a map with sharp text can. A picture of few colours (a recipe,
+a texture sheet, a pixel-art strip) is a PNG of exactly its own palette, which keeps every pixel,
+unless that is over twice the JPEG's size: a photo-like scene that merely happens to be stored with
+a palette. Either way the longest side is at most 1600: twice the width a
+GitHub README shows, so it stays sharp on a dense screen and no larger. Prints each file written,
+its size and its dimensions, and the README references that still name an old file.
+
+Pictures from a Showcase run land in screenshots/ as 1920x1080 PNGs (Pandorical's Pictures, with
+-Ppictures); run this over them before they are committed.
+"""
+import argparse
+import os
+import re
+import sys
+
+from PIL import Image
+
+LONGEST = 1600
+QUALITY = 86
+FEW_COLOURS = 256
+
+
+def few_colours(image):
+	return image.convert('RGBA').getcolors(FEW_COLOURS) is not None
+
+
+def exact_palette(image):
+	"""The picture as a palette PNG that keeps every pixel: its own colours, not a quantiser's guess."""
+	rgba = image.convert('RGBA')
+	colours = [colour for _, colour in rgba.getcolors(FEW_COLOURS)]
+	index = {colour: i for i, colour in enumerate(colours)}
+	paletted = Image.new('P', rgba.size)
+	paletted.putpalette([channel for colour in colours for channel in colour[:3]])
+	pixels = rgba.get_flattened_data() if hasattr(rgba, 'get_flattened_data') else rgba.getdata()
+	paletted.putdata([index[pixel] for pixel in pixels])
+	if any(colour[3] < 255 for colour in colours):
+		paletted.info['transparency'] = bytes(colour[3] for colour in colours)
+	return paletted
+
+
+def shrink(image, pixel_art):
+	scale = LONGEST / max(image.size)
+	if scale >= 1:
+		return image
+	size = (round(image.width * scale), round(image.height * scale))
+	return image.resize(size, Image.NEAREST if pixel_art else Image.LANCZOS)
+
+
+def readme_of(picture):
+	folder = os.path.dirname(os.path.abspath(picture))
+	while folder != '/':
+		if os.path.isdir(os.path.join(folder, '.git')):
+			readme = os.path.join(folder, 'README.md')
+			return (readme, folder) if os.path.exists(readme) else (None, folder)
+		folder = os.path.dirname(folder)
+	return None, None
+
+
+def main():
+	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+	parser.add_argument('pictures', nargs='+')
+	parser.add_argument('--crop', help='LEFT,TOP,RIGHT,BOTTOM in the original picture\'s pixels')
+	args = parser.parse_args()
+	if args.crop and len(args.pictures) != 1:
+		parser.error('--crop takes one picture at a time')
+
+	failed = 0
+	for picture in args.pictures:
+		try:
+			image = Image.open(picture)
+			image.load()
+		except OSError as e:
+			print(f'xx {picture}: not a picture this can read ({e})', file=sys.stderr)
+			failed += 1
+			continue
+		if args.crop:
+			box = tuple(int(n) for n in args.crop.split(','))
+			image = image.crop(box)
+		pixel_art = few_colours(image)
+		image = shrink(image, pixel_art)
+		stem, extension = os.path.splitext(picture)
+		jpeg, lossless = stem + '.jpg', stem + '.png'
+		if os.path.abspath(lossless) == os.path.abspath(picture):
+			lossless = stem + '.lossless.png'
+		image.convert('RGB').save(jpeg, quality=QUALITY, optimize=True, progressive=True)
+		(exact_palette(image) if pixel_art else image).save(lossless, optimize=True)
+		# Lossless wins a tie and more for a few-colour picture, whose edges JPEG would smear.
+		allowance = 2 if pixel_art else 1
+		if os.path.getsize(lossless) <= os.path.getsize(jpeg) * allowance:
+			os.remove(jpeg)
+			written = stem + '.png'
+			os.replace(lossless, written)
+		else:
+			os.remove(lossless)
+			written = jpeg
+		if os.path.abspath(written) != os.path.abspath(picture):
+			os.remove(picture)
+		print(f'{written}  {os.path.getsize(written) // 1024} KB  {image.width}x{image.height}')
+
+		readme, root = readme_of(written)
+		if readme and os.path.abspath(written) != os.path.abspath(picture):
+			old = os.path.relpath(picture, root)
+			if re.search(re.escape(old), open(readme, encoding='utf-8').read()):
+				print(f'!! {os.path.relpath(readme)} still names {old}')
+	return 1 if failed else 0
+
+
+if __name__ == '__main__':
+	sys.exit(main())
