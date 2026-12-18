@@ -79,6 +79,7 @@ CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".ca
 CLIENT_LIST = pathlib.Path(os.environ.get("MINECRAFT_PRIV", pathlib.Path.home() / ".priv-config/minecraft")) / "client-mods.txt"
 HOUSE_PORTS = {25565, 24454}
 TEST_PLAYER = "Player0"
+SKIPPED_JARS = ("-sources.jar", "-dev.jar", "-javadoc.jar", "-testsupport.jar", "-gametest.jar")
 FABRIC_MAVEN = "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api"
 
 
@@ -118,11 +119,29 @@ class Mod:
 		self.manifest_src = json.loads((folder / "src/main/resources/fabric.mod.json").read_text())
 		self.id = self.manifest_src["id"]
 
+	def version(self):
+		version = properties(self.folder / "gradle.properties").get("mod_version")
+		if not version:
+			die(f"{self.name} declares no mod_version in its gradle.properties")
+		return version
+
+	def wanted_jar(self):
+		return f"{self.folder / 'build/libs'}/*-{self.version()}.jar (not {', '.join(SKIPPED_JARS)})"
+
+	def built_jar(self):
+		"""The jar for the declared version, or None. Matched by version, never by base name: some
+		build.gradle files name the jar from mod_id and others from archives_base_name, which a few
+		gradle.properties lack or contradict. Never by newest file alone either: build/libs keeps
+		every old jar."""
+		jars = [p for p in (self.folder / "build/libs").glob(f"*-{self.version()}.jar") if not p.name.endswith(SKIPPED_JARS)]
+		return max(jars, key=lambda p: p.stat().st_mtime) if jars else None
+
 	@property
 	def jar(self):
-		"""Named by the declared version, never by glob order: build/libs keeps every old jar."""
-		props = properties(self.folder / "gradle.properties")
-		return self.folder / "build/libs" / f"{props['archives_base_name']}-{props['mod_version']}.jar"
+		jar = self.built_jar()
+		if jar is None:
+			die(f"no built jar for {self.name}: looked for {self.wanted_jar()}")
+		return jar
 
 	def environment(self):
 		return self.manifest_src.get("environment", "*")
@@ -140,8 +159,8 @@ class Mod:
 		return self.environment() != "client"
 
 	def stale(self):
-		jar = self.jar
-		if not jar.exists():
+		jar = self.built_jar()
+		if jar is None:
 			return True
 		built = jar.stat().st_mtime
 		inputs = [self.folder / "gradle.properties", self.folder / "build.gradle"]
@@ -156,8 +175,8 @@ class Mod:
 			stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 		if result.returncode != 0:
 			die(f"{self.name} did not build:\n{result.stderr[-2000:]}")
-		if not self.jar.exists():
-			die(f"{self.name} built, but {self.jar} is not there: is mod_version in its gradle.properties the one it builds?")
+		if self.built_jar() is None:
+			die(f"{self.name} built, but no jar is there: looked for {self.wanted_jar()}. Is mod_version in its gradle.properties the one it builds?")
 		# Gradle leaves a jar whose inputs changed only in time; a success means it is current.
 		os.utime(self.jar)
 
