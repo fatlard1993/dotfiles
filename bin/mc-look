@@ -164,7 +164,9 @@ class Mod:
 		if jar is None:
 			return True
 		built = jar.stat().st_mtime
-		inputs = [self.folder / "gradle.properties", self.folder / "build.gradle"]
+		# The README, its docs pages and the licence ride in the jar too, for the mod's page in game to show.
+		inputs = [self.folder / f for f in ("gradle.properties", "build.gradle", "README.md", "LICENSE")]
+		inputs += list((self.folder / "docs").glob("*.md"))
 		inputs += [p for p in (self.folder / "src").rglob("*") if p.is_file() and "gametest" not in p.parts]
 		return any(p.exists() and p.stat().st_mtime > built for p in inputs)
 
