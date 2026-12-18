@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Features that shipped without being announced.
 
-Every mod keeps two records: the README says what a feature is, the changelog says which
-release brought it. They drift apart in one direction - a release lands, the README grows a
-section for it, and the changelog entry gets written about whatever was worked on last. Five
-of those were found by hand in one sitting: Couch Controls shipped remapping, hotbar stepping,
-rumble, an on-screen keyboard and a settings page in 1.1.4 and announced none of them.
+Every mod keeps two records: the README, with the docs pages it links to, says what a feature
+is, the changelog says which release brought it. They drift apart in one direction - a release
+lands, the README grows a section for it, and the changelog entry gets written about whatever
+was worked on last. Five of those were found by hand in one sitting: Couch Controls shipped
+remapping, hotbar stepping, rumble, an on-screen keyboard and a settings page in 1.1.4 and
+announced none of them.
 
 So: for each README section, find the commit that introduced it, read the mod_version current
 at that moment, and check whether that version's notes use any of the heading's words.
@@ -92,29 +93,45 @@ def check(mod):
     first = min(notes, key=version_order)
     born = sh("git", "-C", str(SUITE / mod), "log", "--reverse", "--format=%H").split()[:1]
 
-    lines = readme.read_text().splitlines()
-    headings = [(i, m.group(1).strip().strip("*`"))
-                for i, line in enumerate(lines) if (m := re.match(r"^#{2,3}\s+(.+?)\s*$", line))]
     out = []
-    for n, (line_no, heading) in enumerate(headings):
-        if heading.lower() in NOT_FEATURES:
-            continue
-        end = headings[n + 1][0] if n + 1 < len(headings) else len(lines)
-        if len(" ".join(lines[line_no + 1:end]).split()) < ENOUGH:
-            continue
-        wanted = words_in(heading) - STOP
-        if not wanted:
-            continue
-        added = sh("git", "-C", str(SUITE / mod), "log", "--reverse", "--format=%H",
-                   "-S", lines[line_no], "--", "README.md").split()
-        if not added or added[0] in born:
-            continue
-        version = version_at(mod, added[0])
-        if not version or version not in notes or version == first:
-            continue
-        if not (wanted & words_in(" ".join(notes[version]))):
-            out.append((version, heading))
+    for page, lowest, where in pages(mod, readme):
+        lines = page.read_text().splitlines()
+        headings = [(i, m.group(2).strip().strip("*`"))
+                    for i, line in enumerate(lines) if (m := re.match(rf"^(#{{{lowest},3}})\s+(.+?)\s*$", line))]
+        for n, (line_no, heading) in enumerate(headings):
+            if heading.lower() in NOT_FEATURES:
+                continue
+            end = headings[n + 1][0] if n + 1 < len(headings) else len(lines)
+            if len(" ".join(lines[line_no + 1:end]).split()) < ENOUGH:
+                continue
+            wanted = words_in(heading) - STOP
+            if not wanted:
+                continue
+            # "# X" is in "## X" and "### X" too, so a section moved a level up into a docs page is
+            # still found where the README first gave it.
+            line = lines[line_no] if page == readme else "#" + lines[line_no].lstrip("#")
+            added = sh("git", "-C", str(SUITE / mod), "log", "--reverse", "--format=%H",
+                       "-S", line, "--", *where).split()
+            if not added or added[0] in born:
+                continue
+            version = version_at(mod, added[0])
+            if not version or version not in notes or version == first:
+                continue
+            if not (wanted & words_in(" ".join(notes[version]))):
+                out.append((version, heading))
     return out
+
+
+def pages(mod, readme):
+    """The README, then each docs page it links to, the reference a front-page README moved out.
+
+    A docs page nothing links to is a plan or a note for developers, not a feature's section.
+    """
+    yield readme, 2, ("README.md",)
+    for name in dict.fromkeys(re.findall(r"\]\(docs/([\w.-]+\.md)(?:#[^)]*)?\)", readme.read_text())):
+        page = SUITE / mod / "docs" / name
+        if page.exists():
+            yield page, 1, ("README.md", f"docs/{name}")
 
 
 def main():
