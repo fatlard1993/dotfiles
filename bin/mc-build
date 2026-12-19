@@ -22,18 +22,34 @@ quiet=0
 # A repo is any immediate subdirectory with a gradlew.
 mapfile -t repos < <(for d in */; do [[ -x "${d}gradlew" ]] && echo "${d%/}"; done | sort)
 
-# If a repo is named, build it plus everything that declares it in fabric.mod.json depends.
+# A repo whose built jar another compiles against, read from that one's build.gradle, where it is
+# named as ../<mod>/gradle.properties.
+providers_of() {
+	grep -oE '\.\./[a-z0-9-]+/gradle\.properties' "$1/build.gradle" 2>/dev/null |
+		sed -E 's|\.\./([a-z0-9-]+)/.*|\1|' | sort -u
+}
+
+# If a repo is named, build it plus everything that depends on it, however far down: a mod that
+# names it in fabric.mod.json, or compiles against its jar in build.gradle, and so on from those.
 if [[ -n "${1:-}" ]]; then
 	target="$1"
 	dependents=("$target")
-	for r in "${repos[@]}"; do
-		[[ "$r" == "$target" ]] && continue
-		# src/*/resources, not src/main: a client-only mod keeps its manifest under
-		# src/client, and matching only src/main silently dropped every one of them from
-		# the sweep - so an API change broke them while this printed green.
-		if rg -q "\"$target\"" "$r"/src/*/resources/fabric.mod.json 2>/dev/null; then
-			dependents+=("$r")
-		fi
+	grew=1
+	while ((grew)); do
+		grew=0
+		for r in "${repos[@]}"; do
+			[[ " ${dependents[*]} " == *" $r "* ]] && continue
+			for d in "${dependents[@]}"; do
+				# src/*/resources, not src/main: a client-only mod keeps its manifest under
+				# src/client, and matching only src/main silently dropped every one of them from
+				# the sweep - so an API change broke them while this printed green.
+				if rg -q "\"$d\"" "$r"/src/*/resources/fabric.mod.json 2>/dev/null || providers_of "$r" | grep -qx "$d"; then
+					dependents+=("$r")
+					grew=1
+					break
+				fi
+			done
+		done
 	done
 	repos=("${dependents[@]}")
 	echo "Building $target and its ${#repos[@]} dependent(s): ${repos[*]}"
@@ -53,10 +69,6 @@ fi
 #
 # Providers are read from each build.gradle, where a compile-only sibling is named as
 # ../<mod>/gradle.properties, so this cannot drift from what the builds actually do.
-providers_of() {
-	grep -oE '\.\./[a-z0-9-]+/gradle\.properties' "$1/build.gradle" 2>/dev/null |
-		sed -E 's|\.\./([a-z0-9-]+)/.*|\1|' | sort -u
-}
 
 declare -A in_build=()
 for r in "${repos[@]}"; do in_build["$r"]=1; done
