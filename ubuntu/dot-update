@@ -26,13 +26,7 @@ echo "Purgeing unwanted default apt packages"
 # menus shell out to it for bluetooth/power/datetime) - purging it cascades
 # into gnome-control-center, gnome-shell, ubuntu-session and gdm3 (confirmed
 # via `apt purge -s`). whoopsie itself has no such entanglement.
-#
-# gdm3 is dead weight now that greetd/tuigreet owns display-manager.service
-# - purging it cascades into gnome-initial-setup, gnome-shell and
-# ubuntu-session too (confirmed; gnome-control-center is NOT in that
-# cascade, so the panels above keep working). Left commented out until
-# greetd's proven solid across real reboots - losing gdm3 also loses the
-# `systemctl enable gdm3` rollback.
+
 # no MTA needed - nothing here sends mail.
 $ubuntuPath/bin/apt-autopurge \
 	totem thunderbird \
@@ -41,8 +35,6 @@ $ubuntuPath/bin/apt-autopurge \
 	gnome-user-docs yelp yelp-xsl \
 	cloud-init kdump-tools \
 	postfix mailutils
-	# gdm3 libgdm1 gir1.2-gdm-1.0 gnome-initial-setup gnome-shell \
-	# gnome-shell-ubuntu-extensions ubuntu-session
 
 # kdump-tools' own postrm hook regenerates grub.cfg too, but empirically
 # still left the crashkernel= reservation in place until run again here -

@@ -39,15 +39,30 @@ sudo systemctl daemon-reload
 
 echo "Switching the display manager to greetd (takes effect next boot/logout)"
 
-# gdm3's postinst re-links display-manager.service on every upgrade to
-# whatever this file names: an unattended gdm3 update on 2026-12-05 put the
-# Ubuntu login back. debconf's shared/default-x-display-manager must stay
-# gdm3: greetd isn't among its choices, so gdm3's config resets it, flags a
-# change, and the postinst rewrites this file back to gdm3.
+# gdm3's maintainer scripts re-link display-manager.service to whatever
+# this file names: an unattended gdm3 upgrade on 2026-12-05 put the Ubuntu
+# login back, which is why gdm3 is purged below. Naming greetd here first is
+# what lets that purge leave the link alone; its prerm deletes the file, and
+# the link with it, only while the file names gdm3.
 echo /usr/sbin/greetd | sudo tee /etc/X11/default-display-manager > /dev/null
 
-sudo systemctl disable gdm3.service
+sudo systemctl disable gdm3.service 2>/dev/null
 sudo systemctl enable greetd.service
+
+# Only after greetd is installed and enabled. The cascade takes
+# gnome-initial-setup, gnome-shell and ubuntu-session with it;
+# gnome-control-center, which the polybar menus open, stays.
+#
+# Not while gdm is running: purging gdm3 stops gdm.service, which kills
+# the X session this very update is likely running in (2026-12-18). The
+# first update after booting into greetd does the purge instead.
+if systemctl is-active --quiet gdm.service; then
+	echo "  gdm is still running this session - purging gdm3 on the next update after a reboot"
+else
+	$HOME/.dotfiles/ubuntu/bin/apt-autopurge \
+		gdm3 libgdm1 gir1.2-gdm-1.0 gnome-initial-setup gnome-shell \
+		gnome-shell-ubuntu-extensions ubuntu-session
+fi
 
 echo "Quieting boot messages (tuigreet draws into the same raw VT text"
 echo "buffer the kernel/systemd write boot log lines to - unlike GDM, which"
