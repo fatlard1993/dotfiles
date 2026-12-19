@@ -1,0 +1,21 @@
+#!/bin/zsh
+
+source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
+
+# Keybase isn't in Ubuntu's archive. Its deb's postinst adds Keybase's own apt repo
+# (/etc/apt/sources.list.d/keybase.list), so it is installed from the download once and
+# the aptfile's upgrade keeps it current from then on.
+dpkg-query -W -f='${Status}' keybase 2>/dev/null | grep -q 'install ok installed' && return
+
+echo "Installing Keybase"
+
+deb=$(mktemp --suffix=.deb)
+# apt reads the deb as its own _apt user; mktemp's 600 makes it fall back
+# to an unsandboxed download, with a warning, every time
+chmod 644 $deb
+
+curl -sfL -o $deb https://prerelease.keybase.io/keybase_amd64.deb \
+	&& sudo env DEBIAN_FRONTEND=noninteractive apt install -y $deb \
+	|| echo "  Keybase: the download or install failed (offline?); the next dot-update tries again" >&2
+
+rm -f $deb
