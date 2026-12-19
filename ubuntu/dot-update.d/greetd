@@ -39,6 +39,13 @@ sudo systemctl daemon-reload
 
 echo "Switching the display manager to greetd (takes effect next boot/logout)"
 
+# gdm3's postinst re-links display-manager.service on every upgrade to
+# whatever this file names: an unattended gdm3 update on 2026-12-05 put the
+# Ubuntu login back. debconf's shared/default-x-display-manager must stay
+# gdm3: greetd isn't among its choices, so gdm3's config resets it, flags a
+# change, and the postinst rewrites this file back to gdm3.
+echo /usr/sbin/greetd | sudo tee /etc/X11/default-display-manager > /dev/null
+
 sudo systemctl disable gdm3.service
 sudo systemctl enable greetd.service
 
