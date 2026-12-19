@@ -1,0 +1,68 @@
+#!/bin/zsh
+
+# On waking, a game left open across the suspend is brought up to the house pack: its mods are
+# updated, and if any moved the game is closed and opened again on the server. Ben closes the lid
+# rather than quitting, so one game lives for days, and the two places an update otherwise happens -
+# the launch, and dot-update while no game is open - never come round.
+#
+# Started by system-sleep/mc-wake-update as the session's user.
+
+source "$HOME/.dotfiles/bin/lib/minecraft"
+
+path=($HOME/.local/bin $path)
+
+instance=suite
+gameDir=$HOME/minecraft-suite
+
+mcGameRunning $gameDir || exit 0
+
+# The wifi rejoins a few seconds after resume; an update attempted before it reaches nothing and
+# reads as "nothing changed"
+for attempt in {1..30}; do
+	curl -sfI -m 5 https://api.github.com > /dev/null 2>&1 && break
+
+	(( attempt == 30 )) && { echo "No network after waking, so the game is left as it is"; exit 0 }
+
+	sleep 3
+done
+
+# What the game would load: the jar names carry their versions, and a pack moving the game or
+# loader version moves those fields.
+installed() {
+	print -l $gameDir/mods/*.jar(N:t)
+	ender info $instance --json 2>/dev/null | jq -c '{minecraft, loader}'
+}
+
+before=$(installed)
+
+# Under the running game. Its open jars stay readable after being replaced, and when anything
+# moved it is closed straight after, before it can want a class from the new ones.
+ender follow $mcSuitePack --instance $instance > /dev/null 2>&1 || {
+	echo "The pack could not be followed, so the game is left as it is"
+
+	exit 0
+}
+
+[[ $(installed) == $before ]] && exit 0
+
+echo "The pack moved while the game was open; restarting it"
+
+# Closed as a click on its close button would, never killed: the game saves an open singleplayer
+# world on the way out
+for node in $(bspc query -N -n .window); do
+	[[ ${(L)$(xprop -id $node WM_CLASS 2>/dev/null)} == *minecraft* ]] && bspc node $node -c
+done
+
+for attempt in {1..60}; do
+	mcGameRunning $gameDir || break
+
+	(( attempt == 60 )) && { echo "The game did not close, so it was not opened again"; exit 1 }
+
+	sleep 1
+done
+
+# Into the user's own manager, where the session's sound and notifications are: this script runs
+# in the system slice, which the game would otherwise live in
+systemd-run --user --collect --unit=mc-play-$EPOCHSECONDS \
+	--setenv=DISPLAY=$DISPLAY --setenv=XAUTHORITY=$XAUTHORITY --setenv=PATH=$PATH \
+	$HOME/.dotfiles/profiles/ben_thickbook/bin/mc-play home

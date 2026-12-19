@@ -1,0 +1,9 @@
+#!/bin/zsh
+
+source "$HOME/.dotfiles/bin/lib/dot-util" "$0" "$@"
+
+echo "Linking resume Minecraft update hook"
+
+sudo mkdir -p /usr/lib/systemd/system-sleep
+sudo ln -sf $profilePath/systemd/system-sleep/mc-wake-update /usr/lib/systemd/system-sleep/mc-wake-update
+sudo chmod +x $profilePath/systemd/system-sleep/mc-wake-update

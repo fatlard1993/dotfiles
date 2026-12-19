@@ -1,0 +1,21 @@
+#!/bin/bash
+# Brings a Minecraft left open across the suspend up to the house pack (bin/mc-wake-update).
+# Detached through systemd-run for the reason in the relock hook beside this one: the user
+# session stays frozen until every hook has exited.
+
+[ "$1" = "post" ] || exit 0
+
+hookDir=$(dirname "$(readlink -f "$0")")
+repoRoot=$(readlink -f "$hookDir/../../../..")
+
+. "$hookDir/../session-env"
+[ -n "$sessionDisplay" ] && [ -n "$sessionXauthority" ] && [ -n "$sessionUser" ] || exit 0
+
+sessionUid=$(id -u "$sessionUser")
+
+systemd-run --collect --property=User="$sessionUser" \
+	--setenv=DISPLAY="$sessionDisplay" \
+	--setenv=XAUTHORITY="$sessionXauthority" \
+	--setenv=XDG_RUNTIME_DIR="/run/user/$sessionUid" \
+	--setenv=DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$sessionUid/bus" \
+	"$repoRoot/profiles/ben_thickbook/bin/mc-wake-update"
