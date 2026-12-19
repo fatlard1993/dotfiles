@@ -7,7 +7,7 @@
                                published under that number is not this build
     mc-publish --upload --all  every mod whose built version is not published yet
     mc-publish --sync --all    set each page to its signpost: that the mod lives on GitHub, then its description
-    mc-publish --gallery MOD   upload the pictures MOD's README shows
+    mc-publish --gallery MOD   upload the pictures MOD's README and its docs pages show
     mc-publish --deps --all    tell each published version what its manifest depends on
     mc-publish --icon --force  replace a page's icon with the repo's, not only set a missing one
     mc-publish --about --all   set each mod's GitHub About line to its short description, where it differs,
@@ -331,16 +331,39 @@ def released_jar(mod, version):
     return None
 
 
-def screenshots(mod, readme):
-    """The pictures a README embeds, as (file, caption) — the alt text is already a caption."""
+def screenshots(mod, readme, beside=None):
+    """The pictures a page embeds, as (file, caption) — the alt text is already a caption.
+
+    A path is read from the page's own folder, `beside`, which is the mod's for its README.
+    """
+    beside = beside or SUITE / mod
     found = []
     for alt, path in re.findall(r"!\[([^\]]*)\]\(([^)]+)\)", readme):
         if path.startswith("http"):
             continue
-        file = SUITE / mod / path
+        file = (beside / path).resolve()
         if file.exists() and file.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
             found.append((file, alt.strip()))
     return found
+
+
+def pictures(mod):
+    """The pictures the README shows, then those of each docs page it links, each picture once.
+
+    A front-page README keeps its first picture and moves the rest out with the reference they
+    illustrate, so a gallery read from the README alone would lose them.
+    """
+    readme = SUITE / mod / "README.md"
+    if not readme.exists():
+        return []
+    text = readme.read_text()
+    found = screenshots(mod, text)
+    for name in dict.fromkeys(re.findall(r"\]\(docs/([\w.-]+\.md)(?:#[^)]*)?\)", text)):
+        page = SUITE / mod / "docs" / name
+        if page.exists():
+            found += screenshots(mod, page.read_text(), page.parent)
+    seen = set()
+    return [(file, caption) for file, caption in found if not (file in seen or seen.add(file))]
 
 
 def icon_for(mod):
@@ -526,7 +549,6 @@ def describe(mod):
     props = properties(SUITE / mod / "gradle.properties")
     meta = fabric_mod_json(mod) or {}
     contact = meta.get("contact", {})
-    readme = SUITE / mod / "README.md"
     return {
         "mod": mod,
         "slug": slug_for(mod),
@@ -535,7 +557,7 @@ def describe(mod):
         "title": meta.get("name", mod),
         "description": (meta.get("description") or mod)[:255],
         "body": signpost(meta.get("name", mod), mod, link(contact.get("sources")), meta.get("description") or ""),
-        "shots": screenshots(mod, readme.read_text()) if readme.exists() else [],
+        "shots": pictures(mod),
         "license": meta.get("license", "MIT"),
         "source_url": link(contact.get("sources")),
         "issues_url": link(contact.get("issues")),
@@ -762,7 +784,7 @@ def sync(mod, dry):
 
 
 def gallery(mod, dry):
-    """Upload the pictures the README shows, captioned with the words it describes them by."""
+    """Upload the pictures the README and its docs pages show, captioned with the words they describe them by."""
     about = describe(mod)
     existing = project(about["slug"], token())
     if not existing:
