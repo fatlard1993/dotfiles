@@ -13,6 +13,12 @@ Three parts, each failing loudly:
    still belongs under suggests: that is what the loader and the download pages read to know
    the two go together. The jar alone cannot tell the two cases apart, so each line is a
    manifest to fix and a call site to read.
+   The reflection the village mods and their neighbours use to reach a sibling only when it is
+   loaded is read too, from the sources: every string naming a suite class has to name one some
+   jar holds, and every getMethod, getDeclaredMethod, getField or getDeclaredField name in the same
+   file has to be a member of one of the classes that file names, or of the jar that holds them.
+   Behind a try/catch a rename is not an error, only a feature quietly gone; this makes it one.
+   It reads the jars as built, so --static after a rename wants the sibling built first.
 2. One client with every mod in it, under Pandorical's smoke tests: every mixin from every mod
    is applied and audited (LaunchGate), and a world comes up with all of them in it - the way
    the house server runs them, so a clash between two mods shows here and nowhere else.
@@ -29,6 +35,7 @@ crash, and it answers a crash by opening a session for the maintainers. Server-o
 Exit status is the number of parts that failed.
 """
 import json
+import struct
 import os
 import pathlib
 import re
@@ -166,6 +173,98 @@ def package_owners(mods):
 	return owners
 
 
+CLASS_NAME = re.compile(r'"((?:justfatlard|com\.villagecastles)\.(?:[a-z0-9_]+\.)+[A-Z][\w$]*)"')
+MEMBER = re.compile(r'\bget(?:Declared)?(Method|Field)\(\s*"([\w$]+)"')
+# What reflection reaches on the JDK types a sibling hands back: Object, enums, Optional.
+JDK_MEMBERS = {"toString", "hashCode", "equals", "getClass", "name", "ordinal", "values", "valueOf",
+	"isPresent", "isEmpty", "orElse"}
+
+
+def members(data):
+	"""The field and method names a class file declares."""
+	count = struct.unpack_from(">H", data, 8)[0]
+	utf8, at, i = {}, 10, 1
+	while i < count:
+		tag = data[at]
+		if tag == 1:
+			length = struct.unpack_from(">H", data, at + 1)[0]
+			utf8[i] = data[at + 3:at + 3 + length].decode("utf-8", "replace")
+			at += 3 + length
+		elif tag in (7, 8, 16, 19, 20):
+			at += 3
+		elif tag == 15:
+			at += 4
+		elif tag in (3, 4, 9, 10, 11, 12, 17, 18):
+			at += 5
+		elif tag in (5, 6):
+			at += 9
+			i += 1
+		else:
+			raise ValueError(f"constant pool tag {tag}")
+		i += 1
+	at += 6
+	interfaces = struct.unpack_from(">H", data, at)[0]
+	at += 2 + 2 * interfaces
+	names = set()
+	for _ in range(2):
+		n = struct.unpack_from(">H", data, at)[0]
+		at += 2
+		for _ in range(n):
+			names.add(utf8[struct.unpack_from(">H", data, at + 2)[0]])
+			attrs = struct.unpack_from(">H", data, at + 6)[0]
+			at += 8
+			for _ in range(attrs):
+				at += 6 + struct.unpack_from(">I", data, at + 2)[0]
+	return names
+
+
+def class_index(mods):
+	"""Every suite class by its binary name, to the mod holding it and the members it declares."""
+	index = {}
+	for mod in mods:
+		with zipfile.ZipFile(mod.jar) as zf:
+			for entry in zf.namelist():
+				if entry.endswith(".class") and not entry.startswith("META-INF/"):
+					index[entry[:-6].replace("/", ".")] = (mod, members(zf.read(entry)))
+	return index
+
+
+def check_reflection(mods):
+	"""Reflected suite class and member names that no jar holds."""
+	index = class_index(mods)
+	packages = {name.rsplit(".", 1)[0] for name in index}
+	problems = []
+	for mod in mods:
+		for root in ("src/main/java", "src/client/java"):
+			for source in sorted((mod.folder / root).rglob("*.java")):
+				text = source.read_text(errors="replace")
+				named = set(CLASS_NAME.findall(text))
+				if not named:
+					continue
+				where = source.relative_to(SUITE)
+				found = []
+				for name in sorted(named):
+					if name in index:
+						found.append(name)
+					elif name.rsplit(".", 1)[0].split("$")[0] in packages or any(name.startswith(p + ".") for p in packages):
+						problems.append(f"  {where} names {name}, which no jar holds")
+				near = {n for n in index if any(n == f or n.startswith(f + "$") for f in found)}
+				owners = {index[f][0] for f in found}
+				wide = {n for n, (owner, _) in index.items() if owner in owners}
+				for kind, member in sorted(set(MEMBER.findall(text))):
+					if member in JDK_MEMBERS or not found:
+						continue
+					if any(member in index[n][1] for n in near) or any(member in index[n][1] for n in wide):
+						continue
+					problems.append(f"  {where} reflects {kind.lower()} {member}, which none of {', '.join(sorted(found))} has")
+	if problems:
+		print(f"Reflected names no jar holds: {len(problems)}")
+		print("\n".join(problems))
+	else:
+		print(f"Every reflected suite class and member name resolves in the {len(mods)} jars")
+	return 1 if problems else 0
+
+
 def check_relations(mods):
 	"""References to a sibling's classes that the manifest does not declare."""
 	owners = package_owners(mods)
@@ -270,6 +369,7 @@ def main():
 		print(f"No jar to check for: {' '.join(missing)}")
 	mods = [m for m in mods if m.jar is not None]
 	failures += check_relations(mods)
+	failures += check_reflection(mods)
 	if "--static" in sys.argv:
 		return failures
 
