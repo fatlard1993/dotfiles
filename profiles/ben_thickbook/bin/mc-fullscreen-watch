@@ -7,6 +7,11 @@
 # desktop, focus leaves, and the game stops answering the mouse. Fullscreen leaves the
 # pointer nowhere else to go.
 #
+# Fullscreen alone doesn't keep the bar under the game: it has come back over the window,
+# and the cursor slips out onto it. So the bar is also hidden whenever Minecraft is
+# fullscreen on the focused desktop, and shown again when Ben switches away or the game
+# closes, so the bar's red x is never gone from anything else.
+#
 # A watcher rather than a bspc rule: rules match WM_CLASS exactly, and Minecraft's has
 # changed across versions (26.3 is "com.mojang.minecraft", older ones "Minecraft* <version>"),
 # so a rule fits one instance and misses the other. The match is dwt-watch's: launchers
@@ -14,6 +19,35 @@
 
 [ -n "$DISPLAY" ] || export DISPLAY=:0
 
-bspc subscribe node_add | while read -r _ _ _ _ node; do
-	[[ ${(L)$(xprop -id $node WM_CLASS 2>/dev/null)} == *minecraft* ]] && bspc node $node -t fullscreen
+isMinecraft() {
+	[[ ${(L)$(xprop -id $1 WM_CLASS 2>/dev/null)} == *minecraft* ]]
+}
+
+minecraftInView() {
+	local node
+	for node in $(bspc query -N -d focused -n .window.fullscreen 2>/dev/null); do
+		isMinecraft $node && return 0
+	done
+	return 1
+}
+
+# Asserted on every event rather than tracked, since a relaunched bar (status-bar does it on
+# monitor hotplug) starts out shown.
+syncBar() {
+	if minecraftInView; then
+		polybar-msg cmd hide > /dev/null 2>&1
+	else
+		polybar-msg cmd show > /dev/null 2>&1
+	fi
+}
+
+syncBar
+
+bspc subscribe node_add node_remove node_state node_transfer desktop_focus monitor_add monitor_remove | while read -r event _ _ _ node _; do
+	if [[ $event == node_add ]] && isMinecraft $node; then
+		bspc node $node -t fullscreen
+	elif [[ $event == monitor_* ]]; then
+		sleep 2
+	fi
+	syncBar
 done
