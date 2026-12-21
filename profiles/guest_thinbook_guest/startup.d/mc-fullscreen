@@ -1,0 +1,6 @@
+#!/bin/zsh
+
+# Minecraft opens fullscreen with the bar hidden (see ubuntu/bin/mc-fullscreen-watch).
+# Anchored pgrep, as dwt-watch.
+pgrep -f "^/bin/zsh $HOME/.dotfiles/ubuntu/bin/mc-fullscreen-watch" > /dev/null \
+	|| $HOME/.dotfiles/ubuntu/bin/mc-fullscreen-watch &
