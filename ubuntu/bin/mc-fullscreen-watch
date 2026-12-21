@@ -9,7 +9,7 @@
 #
 # Fullscreen alone doesn't keep the bar under the game: it has come back over the window,
 # and the cursor slips out onto it. So the bar is also hidden whenever Minecraft is
-# fullscreen on the focused desktop, and shown again when Ben switches away or the game
+# fullscreen on the focused desktop, and shown again when the player switches away or the game
 # closes, so the bar's red x is never gone from anything else.
 #
 # A watcher rather than a bspc rule: rules match WM_CLASS exactly, and Minecraft's has
