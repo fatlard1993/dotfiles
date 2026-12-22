@@ -2,9 +2,9 @@
 """Is anything in the suite broken? One answer for every mod, in minutes.
 
     mc-smoke              check, build what is stale, then both combined runs
-    mc-smoke --static     only the dependency check, no game launched
+    mc-smoke --static     only the checks that read files, no game launched
 
-Three parts, each failing loudly:
+Four parts, each failing loudly:
 
 1. Every mod's jar is read for references to another suite mod's classes, and each one has to
    be named in its fabric.mod.json (depends, recommends or suggests). An unguarded reference
@@ -19,10 +19,14 @@ Three parts, each failing loudly:
    file has to be a member of one of the classes that file names, or of the jar that holds them.
    Behind a try/catch a rename is not an error, only a feature quietly gone; this makes it one.
    It reads the jars as built, so --static after a rename wants the sibling built first.
-2. One client with every mod in it, under Pandorical's smoke tests: every mixin from every mod
+2. Every loot table, item modifier, predicate and villager trade is read from the sources for the
+   keys the loot codecs had before 26.4: functions, function and conditions, where they now read
+   modifier, type and condition. An unknown key is skipped without an error, so the table loads,
+   the log stays clean and that part of it does nothing.
+3. One client with every mod in it, under Pandorical's smoke tests: every mixin from every mod
    is applied and audited (LaunchGate), and a world comes up with all of them in it - the way
    the house server runs them, so a clash between two mods shows here and nowhere else.
-3. One client with the mods that do not depend on Pandorical, hosted by festering-portal, so
+4. One client with the mods that do not depend on Pandorical, hosted by festering-portal, so
    their path without it is exercised too.
 
 After each run its log is read for ERROR lines from a suite mod: a recipe, loot table or
@@ -265,6 +269,48 @@ def check_reflection(mods):
 	return 1 if problems else 0
 
 
+# The data folders whose files the loot codecs read. Advancements are not among them: a criterion's
+# own "conditions" is current.
+LOOT_FOLDERS = ("loot_table", "item_modifier", "predicate", "villager_trade")
+OLD_LOOT_KEYS = {"functions": "modifier", "function": "type", "conditions": "condition"}
+
+
+def old_loot_keys(node):
+	"""The keys in this data that 26.4's loot codecs skip."""
+	if isinstance(node, list):
+		return set().union(*map(old_loot_keys, node))
+	if not isinstance(node, dict):
+		return set()
+	found = OLD_LOOT_KEYS.keys() & node.keys()
+	# The one codec that still reads "functions": a sequence's own list.
+	if node.get("type") in ("minecraft:sequence", "sequence"):
+		found -= {"functions"}
+	return found.union(*(old_loot_keys(value) for key, value in node.items() if key != "fabric:load_conditions"))
+
+
+def check_loot_keys(mods):
+	"""Loot data written with keys the game no longer reads."""
+	problems, read = [], 0
+	for mod in mods:
+		for folder in LOOT_FOLDERS:
+			for source in sorted((mod.folder / "src").glob(f"*/resources/**/data/*/{folder}/**/*.json")):
+				read += 1
+				where = source.relative_to(SUITE)
+				try:
+					old = old_loot_keys(json.loads(source.read_text()))
+				except ValueError as broken:
+					problems.append(f"  {where} is not JSON: {broken}")
+					continue
+				if old:
+					problems.append(f"  {where} uses " + ", ".join(f'"{k}" (now "{OLD_LOOT_KEYS[k]}")' for k in sorted(old)))
+	if problems:
+		print(f"Loot data the game reads only in part: {len(problems)}")
+		print("\n".join(problems))
+	else:
+		print(f"Every one of {read} loot data files uses the keys the game reads")
+	return 1 if problems or not read else 0
+
+
 def check_relations(mods):
 	"""References to a sibling's classes that the manifest does not declare."""
 	owners = package_owners(mods)
@@ -361,7 +407,7 @@ def suite_lock():
 def main():
 	suite_lock()
 	mods = discover()
-	failures = 0
+	failures = check_loot_keys(mods)
 	if "--static" not in sys.argv:
 		failures += build_stale(mods)
 	missing = [m.name for m in mods if m.jar is None]
