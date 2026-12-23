@@ -4,6 +4,13 @@
 #   mc-packs                 write the three packs and show how each differs from its gist
 #   mc-packs --list          each suite mod and the packs it is in
 #   mc-packs --publish <p>   put pack <p> (client, server or singleplayer), and its readme, in its gist
+#   mc-packs --sync [--check]
+#                            bring the suite's mods in every gist up to the suite, as a timer does each
+#                            morning; --check only says what would change
+#
+# --sync adds a suite mod once ender-index lists a release of it, so one still being made, or not yet
+# listed, waits. A mod leaves a pack only by its own custom.suite.packs, never because its folder is
+# missing. The rest of a pack is left as published: the game version and the outside mods move by --publish.
 #
 # A suite mod's packs come from its own fabric.mod.json, the way mc-where files it:
 #   pandorical                  client, server and singleplayer
@@ -22,6 +29,7 @@ set -uo pipefail
 SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
 PRIV="${MINECRAFT_PRIV:-$HOME/.priv-config/minecraft}"
 OUT="${MC_PACKS_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/mc-packs}"
+INDEX="${MC_INDEX:-https://raw.githubusercontent.com/fatlard1993/ender-index/data}"
 PACKS=(client server singleplayer)
 source "$HOME/.dotfiles/bin/lib/minecraft" 2>/dev/null
 typeset -A GIST=(client "${mcSuitePack:-}" server "${mcServerPack:-}" singleplayer "${mcSinglePack:-}")
@@ -72,7 +80,73 @@ write_packs() {
 NORMAL='.mods |= sort_by(tostring)'
 live() { gh api "gists/${1#gist:}" --jq '.files["ender.pack.json"].content' 2>/dev/null }
 
+# Whether ender-index lists a release of a suite mod: 0 yes, 1 no, 2 could not tell.
+listed() {
+	local out code
+	out=$(command curl -sL --retry 2 --max-time 30 -w '\n%{http_code}' "$INDEX/mods/fatlard1993/$1.json") || return 2
+	code=${out##*$'\n'}
+	[[ $code == 404 ]] && return 1
+	[[ $code == 200 ]] || return 2
+	jq -e '(.releases // []) | length > 0' <<< "${out%$'\n'*}" > /dev/null 2>&1
+	case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
+# The suite's part of one published pack, brought up to the suite. Prints what changes.
+sync_pack() {
+	local pack=$1 check=$2 suite=$3 now next id dir changes waiting=()
+	now=$(live ${GIST[$pack]}) && jq -e '.mods | length > 0' <<< "$now" > /dev/null 2>&1 \
+		|| { print -u2 "$pack: could not read the published pack, so it is left alone"; return 1 }
+
+	for id in $(jq -r --arg pack $pack --argjson now "$now" '
+		[$now.mods[] | if type == "object" then .spec else . end] as $have
+		| .[] | select(.packs | index($pack)) | select("gh:fatlard1993/" + .id | IN($have[]) | not) | .id' <<< "$suite"); do
+		listed $id
+		case $? in
+			0) ;;
+			1) waiting+=($id) ;;
+			*) print -u2 "$pack: could not ask ender-index about $id, so it is left alone"; return 1 ;;
+		esac
+	done
+
+	next=$(jq --arg pack $pack --argjson suite "$suite" --arg waiting "${(j: :)waiting}" '
+		def spec: if type == "object" then .spec else . end;
+		($suite | map({ key: ("gh:fatlard1993/" + .id), value: . }) | from_entries) as $ours
+		| ($waiting | split(" ")) as $held
+		| [.mods[] | spec] as $have
+		| .mods = [.mods[] | $ours[spec] as $m
+			| if $m == null then . elif ($m.packs | index($pack)) then $m.entry else empty end]
+			+ [$suite[] | select(.packs | index($pack)) | select(.id | IN($held[]) | not)
+			   | select("gh:fatlard1993/" + .id | IN($have[]) | not) | .entry]' <<< "$now") || return 1
+
+	(( $#waiting )) && print "$pack: not listed yet, so not added: $waiting"
+	if [[ "$(jq -S "$NORMAL" <<< "$now")" == "$(jq -S "$NORMAL" <<< "$next")" ]]; then
+		print "$pack: up to date"
+		return 0
+	fi
+	# Printed from here, not by sed: the journal loses the unit of a line whose process has already gone.
+	changes=$(command diff <(jq -r '.mods[] | tojson' <<< "$now" | sort) <(jq -r '.mods[] | tojson' <<< "$next" | sort) \
+		| sed -nE 's/^> /   + /p; s/^< /   - /p')
+	print -r -- "$pack:"$'\n'"$changes"
+	[[ -n $check ]] && return 0
+	dir=$(mktemp -d) && print -r -- "$next" > "$dir/ender.pack.json"
+	gh gist edit "${GIST[$pack]#gist:}" -f ender.pack.json "$dir/ender.pack.json" || return 1
+	print "   published to ${GIST[$pack]}"
+	rm -r "$dir"
+}
+
 case ${1:-} in
+	--sync)
+		[[ -z ${2:-} || $2 == --check ]] || { print -u2 "usage: mc-packs --sync [--check]"; exit 2 }
+		suite=$(suite_entries | jq -s 'sort_by(.id)')
+		# No pandorical means the suite is not here to read, not that every mod has gone.
+		jq -e 'any(.[]; .id == "pandorical")' <<< "$suite" > /dev/null || { print -u2 "no mod suite at $SUITE"; exit 2 }
+		failed=0
+		for pack in $PACKS; do
+			[[ -n ${GIST[$pack]:-} ]] || { print -u2 "$pack: no gist"; failed=1; continue }
+			sync_pack $pack "${2:-}" "$suite" || failed=1
+		done
+		exit $failed
+		;;
 	--list)
 		suite_entries | jq -r '"\(.id)\t\(.packs | join(" "))\(if (.entry | type) == "object" then "\t(optional)" else "" end)"' \
 			| sort | column -t -s $'\t'
@@ -103,5 +177,5 @@ case ${1:-} in
 			diff <(live ${GIST[$pack]} | jq -S "$NORMAL") <(jq -S "$NORMAL" "$OUT/$pack.json") | sed 's/^/   /' || true
 		done
 		;;
-	*) print -u2 "usage: mc-packs [--list | --publish <client|server|singleplayer>]"; exit 2 ;;
+	*) print -u2 "usage: mc-packs [--list | --sync [--check] | --publish <client|server|singleplayer>]"; exit 2 ;;
 esac

@@ -1,0 +1,9 @@
+# Linked by dot-update.d/mod-suite.
+[Unit]
+Description=Bring the suite mods in the published packs up to the suite
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.dotfiles/bin/mc-packs --sync

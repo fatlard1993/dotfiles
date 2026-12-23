@@ -1,0 +1,11 @@
+[Unit]
+Description=The packs take the suite's new mods each morning
+
+[Timer]
+# After the morning pull (mc-pull-suite.timer, 05:30), so each clone says what is pushed. A mod added
+# here reaches the server at the next morning's restart, or sooner by running mc-packs --sync by hand
+OnCalendar=*-*-* 05:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
