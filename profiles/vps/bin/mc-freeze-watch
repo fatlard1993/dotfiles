@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""mc-freeze-watch: when the house server freezes with someone on, keep what it was doing.
+
+spark's background profiler always runs there, but only in memory, so a restart loses it. This follows the
+server's journal, and a freeze of FREEZE_MS or more saves spark's profile to a file on this box (nothing is
+uploaded; open it at https://spark.lucko.me) with a note beside it of what else the box was running.
+
+  mc-freeze-watch          follow the journal, as the unit does
+  mc-freeze-watch --now    save one now, whoever is on
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SERVER = Path(os.environ.get("MC_SERVER_DIR", Path.home() / "minecraft-server"))
+KEPT = SERVER / "freezes"
+FREEZE_MS = 4000
+# A bad evening freezes every twenty seconds; one profile covers the stretch before it, and each save
+# starts the profiler over.
+QUIET_SECONDS = 20 * 60
+KEEP = 30
+
+
+def rcon(command):
+	run = subprocess.run([sys.executable, SERVER / "rcon.py", command], capture_output=True, text=True, timeout=30)
+	return run.stdout
+
+
+def said(command):
+	return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+def save(why):
+	KEPT.mkdir(exist_ok=True)
+	stamp = time.strftime("%Y-%m-%d_%H.%M.%S")
+	online = rcon("list").replace("> list", "").strip()
+	note = "\n\n".join([
+		f"{stamp}: {why}", online,
+		said("uptime; free -m"),
+		"\n".join(f"{kind}: {said(f'cat /proc/pressure/{kind}').strip()}" for kind in ("cpu", "memory", "io")),
+		said("ps -eo pcpu,rss,etimes,args --sort=-pcpu | head -12 | cut -c1-160"),
+	])
+	(KEPT / f"{stamp}.txt").write_text(note)
+
+	folder = SERVER / "config" / "spark"
+	before = set(folder.glob("*.sparkprofile"))
+	rcon("spark profiler stop --save-to-file")
+	for _ in range(60):
+		time.sleep(1)
+		new = [path for path in folder.glob("*.sparkprofile") if path not in before]
+		if new and time.time() - new[0].stat().st_mtime > 1:
+			new[0].rename(KEPT / f"{stamp}.sparkprofile")
+			print(f"Kept {KEPT / stamp}.sparkprofile: {why}", flush=True)
+			break
+	else:
+		print(f"spark saved no profile for: {why}", file=sys.stderr, flush=True)
+
+	# Only names this script gave, oldest first.
+	stamps = sorted({path.stem for path in KEPT.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d\.\d\d\.\d\d", path.stem)})
+	for old in stamps[:-KEEP]:
+		for suffix in (".txt", ".sparkprofile"):
+			(KEPT / (old + suffix)).unlink(missing_ok=True)
+
+
+def worst(line):
+	"""The milliseconds the server says it is behind, or 0. Chat carrying the same words is not the server."""
+	found = re.match(r"\[[\d:]+\] \[Server thread/WARN\]: Can't keep up! .*Running (\d+)ms", line)
+	return int(found[1]) if found else 0
+
+
+def watch():
+	journal = subprocess.Popen(["journalctl", "--user", "-u", "minecraft-server", "-f", "-n", "0", "-o", "cat"],
+		stdout=subprocess.PIPE, text=True, errors="replace")
+	quiet_until = 0
+	for line in journal.stdout:
+		behind = worst(line)
+		if behind < FREEZE_MS or time.monotonic() < quiet_until:
+			continue
+		try:
+			if re.search(r"There are 0 of", rcon("list")):
+				continue
+			quiet_until = time.monotonic() + QUIET_SECONDS
+			save(f"the server fell {behind} ms behind")
+		except (OSError, subprocess.SubprocessError) as problem:
+			print(f"Could not keep this freeze: {problem}", file=sys.stderr, flush=True)
+	sys.exit(journal.wait() or 1)
+
+
+if __name__ == "__main__":
+	if sys.argv[1:] == ["--now"]:
+		save("asked for by hand")
+	elif sys.argv[1:]:
+		sys.exit(__doc__)
+	else:
+		watch()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep a profile of the Minecraft server when it freezes with someone on
+
+[Service]
+ExecStart=%h/.dotfiles/profiles/vps/bin/mc-freeze-watch
+Restart=always
+RestartSec=30
+MemoryMax=200M
+
+[Install]
+WantedBy=default.target

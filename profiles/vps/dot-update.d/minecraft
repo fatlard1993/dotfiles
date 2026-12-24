@@ -102,7 +102,7 @@ echo "Linking minecraft server, backup and restart units"
 mkdir -p $HOME/.config/systemd/user
 
 for unit in minecraft-server.service minecraft-server-failed.service minecraft-backup.service \
-	minecraft-backup.timer minecraft-restart.service minecraft-restart.timer; do
+	minecraft-backup.timer minecraft-restart.service minecraft-restart.timer mc-freeze-watch.service; do
 	ln -sf $profilePath/systemd/$unit $HOME/.config/systemd/user/
 done
 
@@ -129,6 +129,9 @@ ensureLinger
 
 systemctl --user enable --now minecraft-backup.timer > /dev/null 2>&1 \
 	|| echo "  The hourly world backup timer would not enable" >&2
+
+systemctl --user enable --now mc-freeze-watch.service > /dev/null 2>&1 \
+	|| echo "  The freeze watch would not start, so a freeze leaves no profile behind" >&2
 
 systemctl --user enable --now minecraft-restart.timer > /dev/null 2>&1 \
 	|| echo "  The nightly restart timer would not enable, so releases land only when the server restarts" >&2
