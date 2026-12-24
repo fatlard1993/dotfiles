@@ -11,6 +11,7 @@
 #                                 undone, and the clone is left as it was
 #   uncommitted work, or off its  left alone, and named
 #   upstream branch
+#   no remote yet                 named, but not left behind: there is nothing to pull
 # Exits non-zero when any clone was left behind, so a timer's failure says so.
 set -uo pipefail
 
@@ -20,11 +21,14 @@ SUITE="${MINECRAFT_SUITE:-$HOME/Projects/minecraft}"
 pulled=0
 current=0
 left=()
+local_only=()
 
 for repo in "$SUITE"/*/; do
 	repo=${repo%/}
 	name=$(basename "$repo")
 	[ -d "$repo/.git" ] || continue
+
+	[ -n "$(git -C "$repo" remote)" ] || { local_only+=("$name"); continue; }
 
 	git -C "$repo" fetch -q 2>/dev/null || { left+=("$name: could not fetch"); continue; }
 
@@ -53,6 +57,8 @@ for repo in "$SUITE"/*/; do
 done
 
 echo "$pulled pulled, $current already current, ${#left[@]} left behind"
+
+[ ${#local_only[@]} -eq 0 ] || echo "  not on GitHub yet, nothing to pull: ${local_only[*]}"
 
 for line in "${left[@]}"; do echo "  $line"; done
 
