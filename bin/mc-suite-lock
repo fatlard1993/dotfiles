@@ -8,11 +8,20 @@
 #   mc-suite-lock <cmd> [args]   runs one command holding it
 #
 # A script run under one already holding it (mc-test calling mc-siblings) takes it as held.
+#
+# Refuses to begin with less than MC_MIN_FREE_MB free (3000 unless set): the house server saves its
+# world to this disk, and a test run that filled it stopped players' things being saved.
 if [ -z "${MC_SUITE_LOCKED:-}" ]; then
 	exec 9>>"${XDG_RUNTIME_DIR:-/tmp}/mc-suite.lock"
 	if ! flock -n 9; then
 		echo "$(basename "$0"): waiting for another suite build to finish" >&2
 		flock 9
+	fi
+	# Read once the wait is over, as another's run may have taken the room or given it back meanwhile.
+	free=$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')
+	if [ "$free" -lt "${MC_MIN_FREE_MB:-3000}" ]; then
+		echo "$(basename "$0"): only $free MB free, and a build needs ${MC_MIN_FREE_MB:-3000}; make room first (rm here only moves things to the trash)" >&2
+		exit 1
 	fi
 	export MC_SUITE_LOCKED=$$
 fi
