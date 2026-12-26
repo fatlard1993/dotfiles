@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# mc-dependents <mod> [--at <checkout>] [--with <mod>=<checkout>]...: before a mod is pushed, whether
+# what is on GitHub still compiles against it.
+#
+# A release job clones the newest of every sibling its build names and builds those first, so one mod
+# dropping a method stops not only the mods that used it but every release that builds one of those on
+# the way. This compiles each dependent's pushed source against <mod> as it stands (its built jar of its
+# current version), and against the jar the server runs now: an error only the new one gives is this
+# push's doing. It names every release that would stop with it.
+# --with takes a dependent from a checkout instead of GitHub, for one to be pushed along with it.
+# Compiles only the dependents' files that name the mod's packages: about a minute, five for Pandorical.
+# Exit status: dependents that would not compile, or 2 with nothing checked.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+suite=${MC_SUITE:-$HOME/Projects/minecraft}; mods=${MC_SERVER_MODS:-$HOME/minecraft-server/mods}
+die() { echo "mc-dependents: $*" >&2; exit 2; }
+mod=${1:-}; [ -n "$mod" ] && [ -d "$suite/$mod/.git" ] || die "usage: mc-dependents <mod> [--at <checkout>] [--with <mod>=<checkout>]..."
+shift; at=$suite/$mod; declare -A from=()
+while [ $# -gt 0 ]; do case $1 in
+	--at) at=$(realpath "$2") ;;
+	--with) from[${2%%=*}]=$(realpath "${2#*=}") ;;
+	*) die "unknown argument $1" ;;
+esac; shift 2; done
+cd "$suite" || exit 2
+. "$here/mc-suite-lock"
+
+version=$(sed -n 's/^mod_version *= *//p' "$at/gradle.properties" | tr -d '[:space:]')
+jar_of() { ls "$1"/build/libs/*-"$2".jar 2>/dev/null | grep -vE -- '-(sources|dev|testsupport|gametest)\.jar$' | head -1; }
+new=$(jar_of "$at" "$version"); [ -n "$new" ] || die "$mod $version is not built in $at"
+[ -z "$(find "$at/src/main" "$at/src/client" -newer "$new" -name '*.java' -print -quit 2>/dev/null)" ] || die "$new is older than its source: build it again"
+id=$(unzip -p "$new" fabric.mod.json | jq -r .id)
+work=$(mktemp -d); trap '/bin/rm -r -- "${work:?}"' EXIT
+mkdir "$work/fabric"; old=""; others=()
+for jar in "$mods"/*.jar; do
+	case $(basename "$jar") in fabric-api-*) unzip -qoj "$jar" 'META-INF/jars/*' -d "$work/fabric" ;; esac
+	if [ "$(unzip -p "$jar" fabric.mod.json 2>/dev/null | jq -r .id 2>/dev/null)" = "$id" ]; then old=$jar; else others+=("$jar"); fi
+done
+[ -n "$old" ] || die "the server has no $id to compare with"
+game=$(sed -n 's/^minecraft_version *= *//p' pandorical/gradle.properties | tr -d '[:space:]')
+cache=${GRADLE_USER_HOME:-$HOME/.gradle}/caches
+base=$cache/fabric-loom/minecraftMaven/net/minecraft/minecraft-merged-deobf/$game/minecraft-merged-deobf-$game.jar
+[ -f "$base" ] || die "no $game game jar in Loom's cache: build any mod first"
+base+=:$(printf '%s:' "$work"/fabric/*.jar "${others[@]}")$(find "$cache/modules-2" -name '*.jar' ! -name '*-sources.jar' |
+	grep -E 'fabric-loader|sponge-mixin|mixinextras|datafixerupper|brigadier|gson|guava|fastutil|joml|slf4j-api|jspecify|authlib|netty-|lwjgl|annotations|log4j-api|commons-lang3' | tr '\n' ':')
+unzip -Z1 "$new" | sed -n 's|^\(justfatlard/[a-z0-9_]*\)/.*\.class$|\1|p' | sort -u | tr / . > "$work/packages"
+[ -s "$work/packages" ] || die "$new holds no justfatlard package"
+
+errors() { # <dependent> <jar>
+	local src=$work/src/$1
+	javac -J-Xmx700m -proc:none -implicit:none -nowarn -Xmaxerrs 1000 -d "$work/out/$1" -cp "$2:$base" \
+		-sourcepath "$src/src/main/java:$src/src/client/java" "@$work/files-$1" 2>&1 | grep -E ': error: |^error: ' | sed "s|$src/||" | sort
+}
+check() {
+	local dep=$1; mkdir -p "$work/src/$dep" "$work/out/$dep"
+	if [ -n "${from[$dep]:-}" ]; then cp -r "${from[$dep]}/src" "$work/src/$dep/"
+	else git -C "$dep" archive origin/main src 2>/dev/null | tar -x -C "$work/src/$dep"; fi
+	grep -rlFf "$work/packages" --include='*.java' "$work/src/$dep/src/main" "$work/src/$dep/src/client" 2>/dev/null > "$work/files-$dep"
+	[ -s "$work/files-$dep" ] || return 0
+	errors "$dep" "$new" > "$work/new-$dep"; : > "$work/old-$dep"
+	[ -s "$work/new-$dep" ] && errors "$dep" "$old" > "$work/old-$dep"
+	comm -23 "$work/new-$dep" "$work/old-$dep" > "$work/broke-$dep"
+}
+for dep in */; do dep=${dep%/}; [ -d "$dep/.git" ] || continue
+	git -C "$dep" fetch -q </dev/null & while [ "$(jobs -r | wc -l)" -ge 12 ]; do wait -n; done; done; wait
+for dep in */; do dep=${dep%/}; [ -d "$dep/.git" ] && [ "$dep" != "$mod" ] || continue
+	check "$dep" & while [ "$(jobs -r | wc -l)" -ge 2 ]; do wait -n; done; done; wait
+
+checked=$(ls "$work" | grep -c '^broke-'); [ "$checked" -gt 0 ] || { echo "mc-dependents: nothing on GitHub uses $mod"; exit 0; }
+broken=()
+for file in "$work"/broke-*; do [ -s "$file" ] && { broken+=("${file##*/broke-}"); echo "${file##*/broke-}:"; sed 's/^/  /' "$file"; }; done
+if [ ${#broken[@]} = 0 ]; then echo "mc-dependents: all $checked mods using $mod compile against $version"; exit 0; fi
+
+# The releases that build a broken one on the way, by the rules mod-release builds by.
+python3 - "${broken[@]}" <<'PY'
+import os, re, subprocess, sys
+def shown(mod, file): return subprocess.run(["git", "-C", mod, "show", "origin/main:" + file], capture_output=True, text=True).stdout
+mods = [m for m in os.listdir(".") if os.path.isdir(m + "/.git")]
+provides = {m: set(re.findall(r"\.\./([a-z0-9-]+)/(?:gradle\.properties|gradle/dependent\.gradle|gametest\.gradle|testsupport\.gradle)", shown(m, "build.gradle"))) for m in mods}
+includes = {m: set(re.findall(r"'\.\./([a-z0-9-]+)'", shown(m, "settings.gradle"))) for m in mods}
+def built_by(mod):
+    seen, queue = set(), [mod]
+    while queue:
+        m = queue.pop()
+        for need in provides.get(m, set()).union(*(provides.get(i, set()) for i in includes.get(m, ()))) - seen: seen.add(need); queue.append(need)
+    return seen
+broken = set(sys.argv[1:])
+stopped = sorted(m for m in mods if m in broken or built_by(m) & broken)
+print(f"mc-dependents: pushed as it is, {len(stopped)} releases would stop: {' '.join(stopped)}")
+PY
+exit ${#broken[@]}
