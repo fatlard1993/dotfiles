@@ -5,6 +5,8 @@ Description=Restart the Minecraft server so it takes what was released since it 
 
 [Service]
 Type=oneshot
+# Not with somebody on: once they leave it sleeps, and the next to join wakes it on the new releases.
+ExecCondition=/bin/sh -c '! ss -Htn state established "( sport = :25565 )" | grep -q .'
 # Each night takes the newest releases again, whatever a rollback held.
 ExecStartPre=/bin/rm -f %h/minecraft-server/updates-held
 ExecStart=/usr/bin/systemctl --user restart minecraft-server.service

@@ -20,14 +20,18 @@ if [[ -e $held ]]; then
 	echo "Updates are held, so this start keeps the mods it has: $(<$held)"
 fi
 
-# A new run is told from the last by the line its log opens with, as mc-deploy tells them.
+# ender stays up while the server sleeps and starts the game again for each wake, updates and all, so
+# every start that comes up is kept, not only the unit's first. A new run is told from the last by the
+# line its log opens with, as mc-deploy tells them.
 keepWhenUp() {
-	local opening=$(head -1 $gameLog 2>/dev/null)
+	local kept=$(head -1 $gameLog 2>/dev/null) opening
 
-	repeat 180; do
-		sleep 5
+	while sleep ${MC_KEEP_EVERY:-5}; do
+		opening=$(head -1 $gameLog 2>/dev/null)
 
-		[[ $(head -1 $gameLog 2>/dev/null) != $opening ]] && grep -q 'Done (' $gameLog 2>/dev/null || continue
+		[[ -n $opening && $opening != $kept ]] && grep -q 'Done (' $gameLog 2>/dev/null || continue
+
+		kept=$opening
 
 		rm -rf $good.next && mkdir -p $good.next \
 			&& cp -a $serverDir/mods $good.next/mods \
@@ -35,8 +39,6 @@ keepWhenUp() {
 			&& rm -rf $good && mv $good.next $good \
 			&& echo "Kept the mods and instance this start came up on as the last good set" \
 			|| echo "Could not keep this start as the last good set, so a rollback goes back to an older one" >&2
-
-		return
 	done
 }
 

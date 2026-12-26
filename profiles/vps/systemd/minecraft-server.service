@@ -22,8 +22,9 @@ Environment=PATH=%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/
 # bounded rather than endless. An update that cannot run starts what is installed.
 ExecStart=%h/.dotfiles/profiles/vps/bin/mc-server-run
 # The server saves and exits cleanly on SIGTERM (systemd's default stop signal), which
-# surfaces as 143. ender installs no signal handler of its own; systemd's default
-# KillMode=control-group signals the whole cgroup, so the JVM gets the TERM and saves.
+# surfaces as 143. systemd's default KillMode=control-group signals the whole cgroup, so the
+# JVM gets the TERM and saves; ender, which keeps the port while the server sleeps, waits for it.
+# Active says ender is there, not that the game is: ender server status suite-server --state does.
 # Restart=always because a hard crash can exit 0 - the JVM dies after its crash report
 # writes cleanly - so use systemctl stop for a deliberate stop.
 SuccessExitStatus=0 143

@@ -44,6 +44,10 @@ for setting in memory.min=2048 memory.max=5120; do
 		|| echo "  suite-server kept its old ${setting%%=*}, so it may run short of heap" >&2
 done
 
+# Its memory goes back to the box while nobody plays. It takes hold when the server next starts.
+ender set sleepAfter 2h --instance suite-server > /dev/null \
+	|| echo "  suite-server would not be set to sleep, so it holds its memory while empty" >&2
+
 # Every client this house builds is an offline one, so the server has to accept them. Said
 # every run rather than left to provision, which only seeds a server.properties that does
 # not exist yet.
@@ -101,7 +105,7 @@ echo "Linking minecraft server, backup and restart units"
 
 mkdir -p $HOME/.config/systemd/user
 
-for unit in minecraft-server.service minecraft-server-failed.service minecraft-backup.service \
+for unit in minecraft-server.service minecraft-notice.service minecraft-server-failed.service minecraft-backup.service \
 	minecraft-backup.timer minecraft-restart.service minecraft-restart.timer mc-freeze-watch.service; do
 	ln -sf $profilePath/systemd/$unit $HOME/.config/systemd/user/
 done

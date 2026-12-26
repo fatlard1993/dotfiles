@@ -1,0 +1,13 @@
+# Linked by dot-update.d/minecraft. Started by mc-server-failed when it leaves the server stopped, and
+# ended by the server starting, whose port it holds.
+[Unit]
+Description=Tell players the Minecraft server is down, on its port
+Conflicts=minecraft-server.service
+Before=minecraft-server.service
+
+[Service]
+Environment=PATH=%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=%h/.bun/bin/ender server notice suite-server "Could not start. It has been reported"
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10

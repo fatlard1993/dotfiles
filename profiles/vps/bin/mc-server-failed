@@ -60,6 +60,12 @@ else
 	outcome="No start has come up since rollbacks began to be kept, so there was nothing to roll back to, and it is left stopped."
 fi
 
+# Nothing holds the port of a server left stopped, so players would only see that it cannot be reached.
+# Starting the notice stops the server, so only one that is down gets it.
+[[ $outcome == *"started again."* || $(systemctl --user show minecraft-server.service -p ActiveState --value) != (failed|inactive) ]] \
+	|| systemctl --user start --no-block minecraft-notice.service \
+	|| echo "The notice for players would not start, so the server only looks unreachable" >&2
+
 summary="The server failed to start ten times in ten minutes and systemd gave up. $outcome"
 
 echo $summary
