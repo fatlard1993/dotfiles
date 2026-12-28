@@ -33,9 +33,10 @@ echo ""
 echo "### Propagation surface (exports of direct consumers)"
 
 echo "$direct_files" | while IFS= read -r f; do
-    exports=$(ctx-file "$f" 2>/dev/null | grep -v "^#\|^$" | grep "export" | wc -l | tr -d ' ')
-    [[ "$exports" -eq 0 ]] && continue
+    exported=$(ctx-file "$f" 2>/dev/null | grep -v "^#" | grep "export" || true)
+    [[ -z "$exported" ]] && continue
+    exports=$(echo "$exported" | wc -l | tr -d ' ')
     echo ""
     echo "  $f ($exports exports):"
-    ctx-file "$f" 2>/dev/null | grep -v "^#\|^$" | grep "export" | head -5 | sed 's/^/    /'
+    echo "$exported" | sed -n '1,5s/^/    /p'
 done
