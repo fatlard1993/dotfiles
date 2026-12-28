@@ -5,7 +5,7 @@
     "": {
       "name": "dotfiles-site",
       "dependencies": {
-        "@vanilla-bean/components": "^7.11.1",
+        "@vanilla-bean/components": "^7.12.0",
         "marked": "^18.2.0",
       },
     },
@@ -17,7 +17,7 @@
 
     "@fortawesome/fontawesome-free": ["@fortawesome/fontawesome-free@7.3.1", "", {}, "sha512-wmglKKPDIkgV3aWlZzWECCPoGIkYCulzBwxG9+w7rc5BGapZ6cPMpoPOT8k36J0Ni7PPX6c/rsoMWfS4d1MUMg=="],
 
-    "@vanilla-bean/components": ["@vanilla-bean/components@7.11.4", "", { "dependencies": { "@ctrl/tinycolor": "^4.3.1", "@fontsource-variable/kode-mono": "^5.3.0", "@fortawesome/fontawesome-free": "^7.3.1", "@vanilla-bean/hypertether": "^1.2.2", "@vanilla-bean/oxject": "^1.0.0", "nanoid": "^6.0.2" }, "peerDependencies": { "@eslint/compat": "^2.1.0", "@eslint/js": "^10.0.1", "@happy-dom/global-registrator": "^21.0.4", "@testing-library/jest-dom": "^6.9.1 || ^7.0.1", "emoji-js": "^3.9.0", "eslint": "^10.7.0", "eslint-plugin-compat": "^7.0.2", "eslint-plugin-import": "^2.32.0", "eslint-plugin-jsdoc": "^63.0.13 || ^65.0.0", "eslint-plugin-spellcheck": "0.0.20", "eslint-plugin-testing-library": "^7.16.2", "eslint-plugin-write-good-comments": "^0.2.0", "globals": "^17.7.0", "happy-dom": "^21.0.4", "lowdb": "^7.0.1", "marked": ">=18" }, "optionalPeers": ["@eslint/compat", "@eslint/js", "@happy-dom/global-registrator", "@testing-library/jest-dom", "emoji-js", "eslint", "eslint-plugin-compat", "eslint-plugin-import", "eslint-plugin-jsdoc", "eslint-plugin-spellcheck", "eslint-plugin-testing-library", "eslint-plugin-write-good-comments", "globals", "happy-dom", "lowdb", "marked"], "bin": { "vbc-build": "app/buildCli.js", "vbc-service": "app/serviceCli.js" } }, "sha512-ij9qpu6SdXGEr7hJ9lOA9+PvdPtSkhCWZQ8HsJmLWrH1hjyIC6CpEn+Zld4BKu0X4pk6rWdNNKgZF1cXGlEQ0Q=="],
+    "@vanilla-bean/components": ["@vanilla-bean/components@7.12.0", "", { "dependencies": { "@ctrl/tinycolor": "^4.3.1", "@fontsource-variable/kode-mono": "^5.3.0", "@fortawesome/fontawesome-free": "^7.3.1", "@vanilla-bean/hypertether": "^1.2.2", "@vanilla-bean/oxject": "^1.0.0", "nanoid": "^6.0.2" }, "peerDependencies": { "@eslint/compat": "^2.1.0", "@eslint/js": "^10.0.1", "@happy-dom/global-registrator": "^21.0.4", "@testing-library/jest-dom": "^6.9.1 || ^7.0.1", "emoji-js": "^3.9.0", "eslint": "^10.7.0", "eslint-plugin-compat": "^7.0.2", "eslint-plugin-import": "^2.32.0", "eslint-plugin-jsdoc": "^63.0.13 || ^65.0.0", "eslint-plugin-spellcheck": "0.0.20", "eslint-plugin-testing-library": "^7.16.2", "eslint-plugin-write-good-comments": "^0.2.0", "globals": "^17.7.0", "happy-dom": "^21.0.4", "lowdb": "^7.0.1", "marked": ">=18" }, "optionalPeers": ["@eslint/compat", "@eslint/js", "@happy-dom/global-registrator", "@testing-library/jest-dom", "emoji-js", "eslint", "eslint-plugin-compat", "eslint-plugin-import", "eslint-plugin-jsdoc", "eslint-plugin-spellcheck", "eslint-plugin-testing-library", "eslint-plugin-write-good-comments", "globals", "happy-dom", "lowdb", "marked"], "bin": { "vbc-build": "app/buildCli.js", "vbc-service": "app/serviceCli.js" } }, "sha512-rs1DkUVQXVF5eCMpirPM5Mx+2TL6mcZh8xKM8vIiUIo1wu2/pt67xd9Gf/2kryD05S+ny2hFS/+hwK7g0FD3yQ=="],
 
     "@vanilla-bean/hypertether": ["@vanilla-bean/hypertether@1.2.2", "", {}, "sha512-hg7k4jsR77f8SKY25M00ZtqL9lUQ6XPrlmh9NnaWLbLpYTczpfrHr81hg8Wfnkeuw9dLku7lQdzuTBzP66sNrg=="],
 
