@@ -356,7 +356,12 @@ if (churned.length) {
 // ── Entry points ──────────────────────────────────────────────────────────────
 if (nodePkg) {
   const d = nodePkg.data
-  const main = d.main || d.module || (d.exports && (typeof d.exports === 'string' ? d.exports : d.exports['.']?.import || d.exports['.']?.require || d.exports['.']))
+  const exported = entry => {
+    if (typeof entry !== 'object' || entry === null) return entry
+    const conditions = ['import', 'module', 'bun', 'node', 'require', 'default']
+    return conditions.map(condition => exported(entry[condition])).find(Boolean)
+  }
+  const main = d.main || d.module || exported(d.exports?.['.'] ?? d.exports)
   if (main) { row('Entry', String(main)); console.log() }
 }
 
