@@ -23,6 +23,18 @@ isMinecraft() {
 	[[ ${(L)$(xprop -id $1 WM_CLASS 2>/dev/null)} == *minecraft* ]]
 }
 
+# Held fullscreen on every event, not only when its window opens: a game window has been
+# found tiled after a wake restart with nothing in this config asking for it, so whatever
+# drops it, the next event puts it back, and the journal says which event that was.
+holdFullscreen() {
+	local node
+	for node in $(bspc query -N -n '.window.!fullscreen' 2>/dev/null); do
+		isMinecraft $node || continue
+		bspc node $node -t fullscreen
+		[[ $1 == node_add ]] || logger -t mc-fullscreen-watch "fullscreened $node after $1"
+	done
+}
+
 minecraftInView() {
 	local node
 	for node in $(bspc query -N -d focused -n .window.fullscreen 2>/dev/null); do
@@ -41,13 +53,11 @@ syncBar() {
 	fi
 }
 
+holdFullscreen start
 syncBar
 
-bspc subscribe node_add node_remove node_state node_transfer desktop_focus monitor_add monitor_remove | while read -r event _ _ _ node _; do
-	if [[ $event == node_add ]] && isMinecraft $node; then
-		bspc node $node -t fullscreen
-	elif [[ $event == monitor_* ]]; then
-		sleep 2
-	fi
+bspc subscribe node_add node_remove node_state node_transfer node_focus desktop_focus monitor_add monitor_remove | while read -r event _; do
+	[[ $event == monitor_* ]] && sleep 2
+	holdFullscreen $event
 	syncBar
 done
