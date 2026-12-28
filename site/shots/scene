@@ -1,0 +1,242 @@
+#!/bin/bash
+# What take runs inside its sandbox: a made-up laptop, dressed by this repo, and the pictures taken of it. Never run
+# this on its own; it assumes it is alone on the machine.
+set -uo pipefail
+
+dots=$HOME/.dotfiles
+WIDTH=1440 HEIGHT=810 DPI=132
+
+export XDG_RUNTIME_DIR=/run/user/1000 LIBGL_ALWAYS_SOFTWARE=1 TERM=xterm-256color
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME"/{fakes,.config/{bspwm,sxhkd,polybar,rofi,kitty,dunst},Pictures/{Wallpapers,Screenshots},Projects,Downloads} "$dots/temp"
+chmod 700 "$XDG_RUNTIME_DIR"
+export PATH="$HOME/fakes:$dots/ubuntu/bin:$dots/bin:/usr/local/bin:/usr/bin:/bin:/usr/games:/usr/sbin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin"
+
+fake() { printf '#!/bin/bash\n%s\n' "$2" > "$HOME/fakes/$1"; chmod +x "$HOME/fakes/$1"; }
+
+# What the bar and prompt ask of hardware and a network the sandbox has not got
+fake ip 'case "$*" in *"route get"*) echo "1.1.1.1 via 192.0.2.1 dev wlan0 src 192.0.2.10 uid 1000" ;; *"route show"*) echo "default via 192.0.2.1 dev wlan0" ;; *addr*) echo "2: wlan0    inet 192.0.2.10/24 brd 192.0.2.255 scope global wlan0" ;; esac'
+fake nmcli 'case "$*" in *active,ssid*|*ACTIVE,SSID*) echo "yes:workshop" ;; *) echo "wlan0:wifi:connected:workshop" ;; esac'
+fake bluetoothctl 'case "$1" in show) echo "	Powered: yes" ;; esac'
+# The prompt names the runtime a package.json asks for
+fake node 'echo v24.11.1'
+# Icons are decoded in a sandbox of their own, which cannot be made inside this one, so the decoder runs as it is
+fake bwrap 'while (($#)) && [[ $1 != /usr/libexec/* ]]; do shift; done; exec "$@"'
+fake wpctl 'echo "Volume: 0.45"'
+fake upower 'case "$*" in *-e*) echo /org/freedesktop/UPower/devices/battery_BAT0 ;; *) printf "    state:               discharging\n    time to empty:       5.2 hours\n    percentage:          78%%\n    energy-full:         52.1 Wh\n    energy-full-design:  60 Wh\n    capacity:            86.8%%\n" ;; esac'
+fake powerprofilesctl 'echo balanced'
+fake greenclip ':'
+fake gsettings 'case "$*" in *cursor-size*) echo 24 ;; *cursor-theme*) echo "'"'Yaru'"'" ;; esac'
+fake dbus-update-activation-environment ':'
+
+profile() {
+	echo "$1" > "$HOME/.dotfilesProfile"
+	# The panel being pictured, over whatever panel the profile is for
+	echo "$DPI" > "$dots/profiles/$1/.bar-dpi"
+	command rm -f "$dots/profiles/$1/.bar-scale"
+
+	ln -sf "$dots/profiles/$1/.bspwmrc" "$HOME/.config/bspwm/bspwmrc"
+	ln -sf "$dots/ubuntu/.sxhkdrc" "$HOME/.config/sxhkd/sxhkdrc.common"
+	ln -sf "$dots/profiles/$1/.sxhkdrc" "$HOME/.config/sxhkd/sxhkdrc"
+	ln -sf "$dots/ubuntu/polybar/config.ini" "$HOME/.config/polybar/config.ini"
+	# Software rendering cannot keep up with the blur: a frame takes seconds, and the picture is taken before it lands
+	sed -e 's/backend = "glx"/backend = "xrender"/' -e 's/^blur-background = true/blur-background = false/' -e 's/^fading = true/fading = false/' \
+		"$dots/ubuntu/picom.conf" > "$HOME/.config/picom.conf"
+	# Repainting only what changed leaves holes under xrender here
+	echo 'use-damage = false;' >> "$HOME/.config/picom.conf"
+	ln -sf "$dots/ubuntu/.Xresources" "$HOME/.Xresources"
+	sed "s/dpi: 192/dpi: $DPI/" "$dots/ubuntu/rofi/config.rasi" > "$HOME/.config/rofi/config.rasi"
+}
+
+linkShell() {
+	ln -sf "$dots/kitty.conf" "$HOME/.config/kitty/kitty.conf"
+	mkdir -p "$HOME/.config/kitty/kitty.conf.d"
+	ln -sf "$dots"/kitty.conf.d/* "$dots"/ubuntu/kitty.conf.d/* "$HOME/.config/kitty/kitty.conf.d/"
+	ln -sf "$dots/.zshrc" "$HOME/.zshrc"
+	ln -sf "$dots/.zshenv" "$HOME/.zshenv"
+	mkdir -p "$HOME/.zshenv.d" "$HOME/.zshrc.d"
+	echo "export PATH=\"$HOME/fakes:$dots/ubuntu/bin:\$PATH:/home/linuxbrew/.linuxbrew/bin\"" > "$HOME/.zshenv.d/local"
+	echo "precmd_functions+=(shotReady); shotReady() { echo >> /tmp/prompted-\$\$ }" > "$HOME/.zshrc.d/local"
+	git config --global user.name Alex
+	git config --global user.email alex@example.com
+	git config --global init.defaultBranch main
+}
+
+# Drawn here rather than borrowed: the rotation's own pool is other people's art
+wallpapers() {
+	local picture=$HOME/Pictures/Wallpapers/dusk.png
+	convert -size 1920x1080 gradient:'#1b2838'-'#41295a' \
+		-fill '#de935f' -draw 'circle 720,620 720,500' \
+		-fill '#1b2838' -draw 'polygon 0,1080 0,760 320,610 610,790 900,640 1240,820 1500,680 1920,840 1920,1080' \
+		-fill '#0b0e14' -draw 'polygon 0,1080 0,930 420,800 760,950 1130,830 1560,960 1920,870 1920,1080' -resize ${WIDTH}x${HEIGHT}! "$picture"
+	echo "1:$picture" > "$HOME/Pictures/Wallpapers/.desktop-wallpapers"
+}
+
+# The launcher lists these, not whatever this machine happens to have installed
+apps() {
+	export XDG_DATA_DIRS=$HOME/apps
+	mkdir -p "$HOME/apps/applications" "$HOME/.local/share/applications"
+	ln -s /usr/share/icons /usr/share/pixmaps /usr/share/mime /usr/share/glycin-loaders "$HOME/apps/"
+	local app
+	for app in kitty google-chrome org.gnome.Nautilus gimp org.gnome.Calculator org.gnome.eog org.gnome.Evince pavucontrol mousepad; do
+		[ -e "/usr/share/applications/$app.desktop" ] && ln -s "/usr/share/applications/$app.desktop" "$HOME/apps/applications/"
+	done
+	ln -s "$dots"/ubuntu/applications/*.desktop "$HOME/.local/share/applications/"
+}
+
+repo() {
+	local name=$1
+	git init -q --bare "$HOME/origins/$name.git"
+	git init -q "$HOME/Projects/$name"
+	cd "$HOME/Projects/$name" || return
+	git remote add origin "$HOME/origins/$name.git"
+	echo "# $name" > README.md
+	git add -A && git commit -qm "$name: a start" && git push -qu origin main
+}
+
+# Three projects as they are on an ordinary afternoon: one mid-change, one with commits to push, one behind
+projects() {
+	repo tide-tables
+	echo 'export const tides = [];' > tides.js
+	printf '\nHigh and low water for the harbors you sail from.\n\nNext: read the harbor feed.\n' >> README.md
+
+	repo seed-swap
+	echo 'export const swap = () => {};' > swap.js
+	git add -A && git commit -qm 'swaps are kept between visits'
+	echo 'export const seeds = [];' > seeds.js
+	git add -A && git commit -qm 'a seed says when to plant it'
+
+	repo kite-log
+	git clone -q "$HOME/origins/kite-log.git" /tmp/elsewhere
+	(cd /tmp/elsewhere && echo 'Wind from the west.' >> README.md && git commit -qam 'a windy day' && git push -q)
+	cd "$HOME" || return
+}
+
+# Whether this many shells have reached a prompt, each having left a file named for itself
+prompted() { [ "$(compgen -G '/tmp/prompted-*' | wc -l)" -ge "$1" ]; }
+
+# More prompts than this many, over every shell: a command typed has finished, where the prompt it was typed at still shows
+promptedPast() { [ "$(cat /tmp/prompted-* | wc -l)" -gt "$1" ]; }
+
+# The last line on the screen is an empty prompt: nothing is running, and what ran has been drawn
+atPrompt() { kitty @ --to unix:/tmp/term get-text | grep -v '^ *$' | tail -1 | grep '┗ % *$'; }
+
+# A terminal typed into as a person would: terminal <picture> <width>x<height> <folder> <command>...
+terminal() {
+	local name=$1 size=$2 folder=$3 line before
+	shift 3
+	local w=${size%x*} h=${size#*x}
+	bspc rule -a docsTerm -o state=floating rectangle="${w}x${h}+$(((WIDTH - w) / 2))+$(((HEIGHT - h) / 2 + 12))"
+	kitty --class docsTerm -o font_size=9 -o allow_remote_control=yes --listen-on unix:/tmp/term --directory "$folder" > /tmp/term.log 2>&1 &
+	until_true xdotool search --class docsTerm
+	until_true atPrompt
+	for line in "$@"; do
+		before=$(cat /tmp/prompted-* | wc -l)
+		kitty @ --to unix:/tmp/term send-text "$line\r"
+		until_true promptedPast "$before"
+		until_true atPrompt
+	done
+	sleep 0.5
+	echo "$SECONDS s: $name" >> /out/times
+	import -window "$(xdotool search --class docsTerm | tail -1)" "/out/$name.png"
+	pkill -x kitty
+	sleep 0.3
+}
+
+until_true() { for _ in $(seq 1 160); do "$@" > /dev/null 2>&1 && return 0; sleep 0.25; done; echo "gave up waiting for: $*" >&2; return 1; }
+
+desktop() {
+	profile "$1"
+	apps
+	fake xrandr "case \"\$*\" in *listmonitors*) printf 'Monitors: 1\n 0: +*screen ${WIDTH}/370x${HEIGHT}/208+0+0  screen\n' ;; *) echo 'screen connected primary ${WIDTH}x${HEIGHT}+0+0 (normal left inverted right x axis y axis) 370mm x 208mm' ;; esac"
+	Xvfb :1 -screen 0 ${WIDTH}x${HEIGHT}x24 -dpi $DPI +extension GLX +extension RANDR > /tmp/xvfb.log 2>&1 &
+	export DISPLAY=:1
+	until_true xdpyinfo
+	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || export DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address)"
+	bspwm -c "$HOME/.config/bspwm/bspwmrc" > /tmp/bspwm.log 2>&1 &
+	until_true pgrep -x polybar
+	sleep 4
+}
+
+closeDesktop() {
+	bspc quit 2> /dev/null
+	pkill -x polybar; pkill -x sxhkd; pkill -x picom; pkill -x xautolock; pkill -x rofi; pkill -x kitty
+	pkill -f wallpaper; pkill -f startup; pkill -x Xvfb
+	sleep 1
+	command rm -rf /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/bspwm*
+}
+
+shot() { scrot -o "/out/$1.png"; echo "$SECONDS s: $1" >> /out/times; }
+
+# A picture of a rofi menu needs the menu up while it is taken, and gone after
+menuShot() {
+	local name=$1
+	shift
+	"$@" > /dev/null 2>&1 &
+	until_true xdotool search --onlyvisible --class rofi
+	sleep 2.5
+	shot "$name"
+	pkill -x rofi
+	sleep 0.5
+}
+
+# Each group is a sandbox of its own, so take can run them side by side
+
+group_laptop() {
+	linkShell; wallpapers; projects; desktop chase_dellbook
+
+	menuShot launcher "$dots/ubuntu/bin/launcher"
+	menuShot menu-battery "$dots/ubuntu/bin/polybar-menu" battery
+	menuShot menu-wallpaper "$dots/ubuntu/bin/polybar-menu" wallpaper
+
+	kitty -o font_size=9 -o allow_remote_control=yes --listen-on unix:/tmp/term --directory "$HOME/Projects/tide-tables" > /dev/null 2>&1 &
+	until_true atPrompt
+	kitty @ --to unix:/tmp/term send-text 'git --no-pager diff\r'
+	kitty -o font_size=9 --directory "$HOME/Projects/seed-swap" > /dev/null 2>&1 &
+	until_true eval '[ "$(xdotool search --class kitty | wc -l)" -ge 2 ]'
+	sleep 0.5
+	kitty -o font_size=9 --directory "$dots" zsh -ic 'tree -L 1 -d; exec zsh' > /dev/null 2>&1 &
+	until_true prompted 3
+	sleep 2
+	shot desktop
+
+	"$dots/ubuntu/bin/terminal-smart" > /dev/null 2>&1 &
+	until_true prompted 4
+	sleep 2
+	shot quake
+
+	# The locker itself would hold the screen until a password; what it shows is a picture lock-tick draws
+	pkill -f quakeTerm
+	fake slock 'sleep 20'
+	"$dots/ubuntu/bin/system-lock" > /tmp/lock.log 2>&1 &
+	until_true test -s /tmp/system-lock/screen_locked.png
+	cp /tmp/system-lock/screen_locked.png /out/lock.png
+}
+
+group_shell() {
+	WIDTH=1920 HEIGHT=1080
+	linkShell; wallpapers; projects; desktop chase_dellbook
+	terminal git-survey 1200x640 "$HOME/Projects" git-survey 'cd seed-swap' 'cd ../tide-tables'
+	terminal ctx-impact 1500x1000 "$HOME/lldtdd" 'clear; ctx-impact lintFile'
+	terminal ctx-orient 1300x980 "$HOME/lldtdd" 'clear; ctx-orient'
+}
+
+group_desk() {
+	linkShell; wallpapers; desktop ben_thickbook
+
+	# The desk's site icons are fetched as each machine is set up, and its games installed; the tiles pictured are those
+	# whose icons this repo carries
+	mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+	local tile icon
+	for tile in "$dots"/profiles/ben_thickbook/applications/desk-*.desktop; do
+		icon=$(sed -n 's/^Icon=//p' "$tile")
+		if [ -e "$dots/profiles/ben_thickbook/desk-icons/$icon.png" ]; then
+			ln -sf "$dots/profiles/ben_thickbook/desk-icons/$icon.png" "$HOME/.local/share/icons/hicolor/256x256/apps/"
+		else
+			command rm "$tile"
+		fi
+	done
+	menuShot desk "$dots/profiles/ben_thickbook/bin/desk-show"
+	menuShot desk-power "$dots/ubuntu/bin/polybar-menu" power
+}
+
+"group_$1" 2> /out/log

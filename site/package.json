@@ -1,0 +1,15 @@
+{
+	"name": "dotfiles-site",
+	"private": true,
+	"type": "module",
+	"description": "The docs site: README.md and docs/ as pages. Its packages are its own, so no machine installs them to be set up.",
+	"scripts": {
+		"build": "bun build.js",
+		"test": "bun test",
+		"screenshots": "shots/take"
+	},
+	"dependencies": {
+		"@vanilla-bean/components": "^7.11.1",
+		"marked": "^18.2.0"
+	}
+}

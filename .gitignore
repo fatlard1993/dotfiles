@@ -10,3 +10,5 @@ temp*
 
 /ubuntu/dnsmasq/hosts.adblock
 .aider*
+
+/site/build

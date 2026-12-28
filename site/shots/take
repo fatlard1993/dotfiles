@@ -1,0 +1,67 @@
+#!/bin/bash
+# Retakes the docs' pictures: take [group...], every group by default (the group_ functions in scene).
+#
+# Each group is the real config on a virtual screen, inside a sandbox with its own processes, network, /run and home. The
+# isolation is load-bearing: startup.d/status-bar kills every polybar it can see, and .bspwmrc writes DISPLAY into the
+# session bus, so either one run beside a live desktop would land on it. It also keeps this machine's name, address,
+# files and windows out of the pictures.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../..")
+work=$(mktemp -d)
+trap 'command rm -rf "$work"' EXIT
+
+groups=("$@")
+((${#groups[@]})) || mapfile -t groups < <(sed -n 's/^group_\([a-z]*\)() {$/\1/p' "$here/scene")
+
+# What the code tools are pictured reading: another public project, at a commit that stays put
+project=$work/lldtdd
+git clone -q https://github.com/fatlard1993/lldtdd "$project"
+git -C "$project" -c advice.detachedHead=false checkout -q -B main f1186a0
+
+user=alex
+home=/home/$user
+binds=()
+[ -d /home/linuxbrew ] && binds+=(--ro-bind /home/linuxbrew /home/linuxbrew)
+[ -d "$HOME/.bun" ] && binds+=(--ro-bind "$HOME/.bun" "$home/.bun")
+[ -d "$HOME/.local/share/fonts" ] && binds+=(--ro-bind "$HOME/.local/share/fonts" "$home/.local/share/fonts")
+[ -d "$repo/node_modules" ] && binds+=(--ro-bind "$repo/node_modules" "$home/.dotfiles/node_modules")
+
+take() {
+	local group=$1 root=$work/$1
+	mkdir -p "$root/home/.dotfiles" "$root/out"
+	(cd "$repo" && git ls-files -z --cached --others --exclude-standard | xargs -0 sh -c 'for f; do [ -e "$f" ] && printf "%s\0" "$f"; done' _ |
+		tar --null -T - -c) | tar -C "$root/home/.dotfiles" -x
+	cp -R "$project" "$root/home/lldtdd"
+
+	timeout 150 bwrap --unshare-pid --unshare-net --unshare-ipc --unshare-uts --hostname workbench --die-with-parent --new-session \
+		--ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /opt /opt \
+		--symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin \
+		--ro-bind /sys /sys --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /var \
+		--tmpfs /home --bind "$root/home" "$home" "${binds[@]}" --bind "$root/out" /out \
+		--clearenv --setenv HOME "$home" --setenv USER "$user" --setenv LANG C.UTF-8 --setenv SHELL /bin/zsh \
+		--chdir "$home" \
+		/bin/bash "$home/.dotfiles/site/shots/scene" "$group"
+}
+
+mkdir -p "$repo/docs"
+declare -A running
+for group in "${groups[@]}"; do
+	# Each draws its screen in software; more than two starve one another
+	while (($(jobs -rp | wc -l) >= 2)); do wait -n || true; done
+	take "$group" &
+	running[$group]=$!
+done
+
+failed=0
+for group in "${groups[@]}"; do
+	wait "${running[$group]}" || { echo "$group stopped early" >&2; failed=1; }
+	for shot in "$work/$group"/out/*.png; do
+		[ -e "$shot" ] || { echo "$group took no pictures" >&2; failed=1; break; }
+		cp "$shot" "$repo/docs/" && echo "docs/$(basename "$shot")"
+	done
+	# A wait that ran out is a picture of something half drawn
+	! grep -E 'gave up|took' "$work/$group/out/log" >&2 || failed=1
+done
+exit $failed
