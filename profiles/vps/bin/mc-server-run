@@ -3,8 +3,9 @@
 #
 # Each start takes the server pack's newest releases (ender's --update), unless mc-server-failed
 # rolled them back and held them: then it starts on what it has, until the nightly restart or
-# mc-deploy clears the hold. Once the game says Done, the mods and instance it came up on are kept
-# as the last good set, which is what a rollback goes back to.
+# mc-deploy clears the hold. Once the game has been up five minutes, the mods and instance it came up
+# on are kept as the last good set, which is what a rollback goes back to: one that crashes in its
+# first minutes is not a set to go back to.
 
 serverDir=${MC_SERVER_DIR:-$HOME/minecraft-server}
 instance=${MC_SERVER_INSTANCE:-$HOME/.local/share/ender-launcher/instances/suite-server/instance.json}
@@ -24,14 +25,21 @@ fi
 # every start that comes up is kept, not only the unit's first. A new run is told from the last by the
 # line its log opens with, as mc-deploy tells them.
 keepWhenUp() {
-	local kept=$(head -1 $gameLog 2>/dev/null) opening
+	local judged=$(head -1 $gameLog 2>/dev/null) opening up= since
 
 	while sleep ${MC_KEEP_EVERY:-5}; do
 		opening=$(head -1 $gameLog 2>/dev/null)
 
-		[[ -n $opening && $opening != $kept ]] && grep -q 'Done (' $gameLog 2>/dev/null || continue
+		[[ -n $opening && $opening != $judged ]] && grep -q 'Done (' $gameLog 2>/dev/null || continue
 
-		kept=$opening
+		[[ $opening == $up ]] || { up=$opening since=$SECONDS }
+
+		(( SECONDS - since >= ${MC_KEEP_AFTER:-300} )) || continue
+
+		judged=$opening
+
+		# The log of a game that has gone still says Done.
+		[[ $(ender server status suite-server --state) == up ]] || continue
 
 		rm -rf $good.next && mkdir -p $good.next \
 			&& cp -a $serverDir/mods $good.next/mods \
