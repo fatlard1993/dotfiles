@@ -1,28 +1,208 @@
 #!/usr/bin/env bash
-# One build of the suite at a time, across every session on this box. Every mod builds Pandorical as
-# a subproject in ../pandorical, so two builds at once write one pandorical/build: a game reads a jar
-# the other build is halfway through writing and crashes on "invalid LOC header", which looks like a
-# broken mod and is not one. Two Claude sessions testing side by side did exactly that.
+# One build of the suite at a time, across every session on this box, and a second beside it while the
+# house server sleeps. Every mod builds Pandorical as a subproject in ../pandorical, so two builds on one
+# such folder write one pandorical/build: a game reads a jar the other build is halfway through writing
+# and crashes on "invalid LOC header", which looks like a broken mod and is not one.
 #
 #   . mc-suite-lock              from a suite script: waits for the lock and holds it until exit
 #   mc-suite-lock <cmd> [args]   runs one command holding it
+#   mc-suite-lock --status       who holds each line, and who waits
 #
 # A script run under one already holding it (mc-test calling mc-siblings) takes it as held.
 #
+# The second line takes a command only when the Pandorical folders it builds are known and free: a plain
+# ./gradlew test or build beside its own ../pandorical, or MC_SUITE_USES=<folder>[:<folder>] for a script.
+# Setting MC_SUITE_USES also says the command may be stopped at any moment and started over from the top:
+# that is what happens when the server wakes. MC_SUITE_ONLY=2 waits for the second line alone, behind
+# everything else that could use it. The shared suite folder never builds there.
+#
 # Refuses to begin with less than MC_MIN_FREE_MB free (3000 unless set): the house server saves its
 # world to this disk, and a test run that filled it stopped players' things being saved.
-if [ -z "${MC_SUITE_LOCKED:-}" ]; then
-	exec 9>>"${XDG_RUNTIME_DIR:-/tmp}/mc-suite.lock"
-	if ! flock -n 9; then
-		echo "$(basename "$0"): waiting for another suite build to finish" >&2
-		flock 9
-	fi
-	# Read once the wait is over, as another's run may have taken the room or given it back meanwhile.
-	free=$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')
-	if [ "$free" -lt "${MC_MIN_FREE_MB:-3000}" ]; then
-		echo "$(basename "$0"): only $free MB free, and a build needs ${MC_MIN_FREE_MB:-3000}; make room first (rm here only moves things to the trash)" >&2
+mc_run=${XDG_RUNTIME_DIR:-/tmp}
+mc_say() { echo "mc-suite-lock: $*" >&2; }
+mc_free() { df -Pm "$HOME" | awk 'NR == 2 { print $4 }'; }
+mc_memory() { awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo; }
+mc_awake() { pgrep -f "${MC_SUITE_SERVER:-^[^ ]*java .*/minecraft-server/fabric-server\.jar}" > /dev/null; }
+mc_folder_lock() { echo "$mc_run/mc-pandorical-$(printf %s "$1" | md5sum | cut -c1-12).lock"; }
+mc_log() { echo "$(date +%s) waited=$((SECONDS - mc_began)) line=$1 $PWD ${*:2}" | cut -c1-400 >> "$mc_run/mc-suite.log"; }
+
+# --folder <dir>: called by the Gradle hook in every build of a job holding a line. The job keeps the
+# folder until it ends. Only the first line ever waits here, so the two can never wait on each other.
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = --folder ]; then
+	dir=$(realpath "$2") owner=${MC_SUITE_LOCKED:-} file=
+	file=$(mc_folder_lock "$dir")
+	if [ -z "$owner" ] || ! kill -0 "$owner" 2> /dev/null; then exit 0; fi
+	if [ "${MC_SUITE_LINE:-1}" = 2 ]; then
+		case ":$MC_SUITE_USES:" in *":$dir:"*) exit 0 ;; esac
+		mc_say "this job runs in the second line and never said it builds $dir: add it to MC_SUITE_USES"
 		exit 1
 	fi
+	told=0
+	while kill -0 "$owner" 2> /dev/null; do
+		if ! flock -n "$file" true && [ "$(cat "$file.owner" 2> /dev/null)" = "$owner" ]; then exit 0; fi
+		# shellcheck disable=SC2016
+		setsid flock -n "$file" sh -c 'echo "$1" > "$2.owner"; while kill -0 "$1" 2> /dev/null; do sleep 1; done' _ "$owner" "$file" \
+			< /dev/null > /dev/null 2>&1 8>&- 9>&- &
+		sleep 0.3
+		if [ "$(cat "$file.owner" 2> /dev/null)" = "$owner" ]; then continue; fi
+		if [ "$told" = 1 ]; then mc_say "waiting for the second line to finish with $dir"; fi
+		told=$((told + 1))
+		sleep 1
+	done
+	exit 0
+fi
+
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = --status ]; then
+	for line in 1 2; do
+		file=$mc_run/mc-suite.lock
+		[ $line = 1 ] || file=$mc_run/mc-suite-2.lock
+		if [ ! -e "$file" ] || flock -n "$file" true; then echo "line $line: free"; else echo "line $line: $(cat "$file.holder" 2> /dev/null || echo held)"; fi
+	done
+	for p in $(pgrep -x flock); do
+		[ "$(readlink "/proc/$p/fd/9" 2> /dev/null)" = "$mc_run/mc-suite.lock" ] || continue
+		parent=$(ps -o ppid= -p "$p" | tr -d ' ')
+		echo "waiting $(($(ps -o etimes= -p "$p") / 60)) min$(ps -o stat= -p "$p" | grep -q T && echo ', held back'): $(ps -o args= -p "$parent" | sed 's/^.*mc-suite-lock //' | cut -c1-160)"
+	done
+	exit 0
+fi
+
+# The Pandorical folders a command builds, colon between them; nothing when they cannot be told.
+mc_uses() {
+	local shared list=${MC_SUITE_USES:-} dir out=
+	shared=$(realpath -m "${MINECRAFT_SUITE:-$HOME/Projects/minecraft}/pandorical")
+	if [ -z "$list" ]; then
+		case " $* " in *publish* | *release* | *upload*) return ;; esac
+		case " $* " in *" ./gradlew "*) ;; *) return ;; esac
+		case " $* " in *" runClientGameTest "* | *" runGameTest "* | *" assemble "* | *" build "*) ;; *) return ;; esac
+		if [ -d ../pandorical ]; then list=../pandorical; else list=.; fi
+	fi
+	while read -r dir; do
+		[ -d "$dir" ] || return
+		dir=$(realpath "$dir")
+		[ "$dir" != "$shared" ] && [ "$dir" != "$(realpath -m "$HOME/Projects/minecraft/pandorical")" ] || return
+		out=$out${out:+:}$dir
+	done < <(tr : '\n' <<< "$list")
+	echo "$out"
+}
+
+mc_held=()
+mc_second_drop() {
+	local fd
+	for fd in "${mc_held[@]}"; do exec {fd}>&-; done
+	mc_held=()
+}
+# Takes the second line and every folder in it at once, or nothing.
+mc_second_take() {
+	local fd dir file
+	mc_awake && return 1
+	[ "$(mc_memory)" -ge "${MC_SECOND_MEMORY_MB:-4500}" ] && [ "$(mc_free)" -ge "${MC_SECOND_FREE_MB:-5000}" ] || return 1
+	exec {fd}>> "$mc_run/mc-suite-2.lock"
+	mc_held+=("$fd")
+	flock -n "$fd" || { mc_second_drop; return 1; }
+	while read -r dir; do
+		file=$(mc_folder_lock "$dir")
+		exec {fd}>> "$file"
+		mc_held+=("$fd")
+		flock -n "$fd" || { mc_second_drop; return 1; }
+		echo $$ > "$file.owner"
+	done < <(tr : '\n' <<< "$1" | sort -u)
+}
+mc_tree() {
+	local kid
+	for kid in $(pgrep -P "$1"); do mc_tree "$kid"; done
+	echo "$1"
+}
+mc_stop() {
+	local all
+	all=$(mc_tree "$1")
+	# shellcheck disable=SC2086
+	kill $all 2> /dev/null
+	for _ in 1 2 3 4 5 6; do
+		# shellcheck disable=SC2086
+		kill -0 $all 2> /dev/null || break
+		sleep 0.5
+	done
+	# shellcheck disable=SC2086
+	kill -9 $all 2> /dev/null
+	wait "$1" 2> /dev/null
+}
+# Runs the command in the second line. Comes back only when the server needs the machine.
+mc_second_run() {
+	local fd job
+	echo "pid $$ since $(date +%T): $*" | cut -c1-300 > "$mc_run/mc-suite-2.lock.holder"
+	mc_log 2 "$@"
+	mc_say "running in the second line"
+	(
+		for fd in "${mc_held[@]}"; do exec {fd}>&-; done
+		export MC_SUITE_LOCKED=$$ MC_SUITE_LINE=2 MC_SUITE_USES=$mc_use
+		exec "$@"
+	) &
+	job=$!
+	trap 'mc_stop $job; exit 143' TERM INT HUP
+	while kill -0 "$job" 2> /dev/null; do
+		if mc_awake || [ "$(mc_memory)" -lt "${MC_SECOND_LEAST_MB:-900}" ]; then
+			mc_stop "$job"
+			trap - TERM INT HUP
+			mc_second_drop
+			mc_say "the server needs the machine: stopped, and starting over from the top"
+			return
+		fi
+		sleep 1
+	done
+	wait "$job"
+	exit $?
+}
+
+if [ -z "${MC_SUITE_LOCKED:-}" ]; then
+	mc_began=$SECONDS mc_use=
+	if [ "${BASH_SOURCE[0]}" = "$0" ] && [ $# -gt 0 ]; then mc_use=$(mc_uses "$@"); fi
+	if [ "${MC_SUITE_ONLY:-}" = 2 ]; then
+		[ -n "$mc_use" ] || { mc_say "the second line needs to know which Pandorical folders this builds"; exit 1; }
+		while :; do
+			# Behind everyone who could go there and is waiting for either line.
+			if flock -n -x "$mc_run/mc-suite-2.want" true 2> /dev/null && mc_second_take "$mc_use"; then mc_second_run "$@"; fi
+			sleep 5
+		done
+	fi
+	exec 9>> "$mc_run/mc-suite.lock"
+	while ! flock -n 9; do
+		if [ -z "$mc_use" ]; then
+			mc_say "waiting for another suite build to finish"
+			flock 9
+			break
+		fi
+		mc_say "waiting for another suite build to finish, or for the second line"
+		exec 7>> "$mc_run/mc-suite-2.want"
+		flock -s 7
+		# The wait for the first line keeps its place in it; the second is looked at beside it.
+		flock 9 7>&- &
+		mc_wait=$!
+		trap 'kill -9 $mc_wait 2> /dev/null; exit 143' TERM INT HUP
+		mc_line=1
+		while kill -0 "$mc_wait" 2> /dev/null; do
+			if mc_second_take "$mc_use"; then
+				kill -9 "$mc_wait" 2> /dev/null
+				if wait "$mc_wait" 2> /dev/null; then mc_second_drop; else mc_line=2; fi
+				break
+			fi
+			sleep 3
+		done
+		trap - TERM INT HUP
+		exec 7>&-
+		[ $mc_line = 2 ] || break
+		exec 9>&-
+		mc_second_run "$@"
+		mc_use= # once stopped, it waits for the first line
+		exec 9>> "$mc_run/mc-suite.lock"
+	done
+	# Read once the wait is over, as another's run may have taken the room or given it back meanwhile.
+	free=$(mc_free)
+	if [ "$free" -lt "${MC_MIN_FREE_MB:-3000}" ]; then
+		mc_say "only $free MB free, and a build needs ${MC_MIN_FREE_MB:-3000}; make room first (rm here only moves things to the trash)"
+		exit 1
+	fi
+	echo "pid $$ since $(date +%T): $0 $*" | cut -c1-300 > "$mc_run/mc-suite.lock.holder"
+	mc_log 1 "$0" "$@"
 	export MC_SUITE_LOCKED=$$
 fi
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ $# -gt 0 ]; then exec "$@"; fi

@@ -2,7 +2,7 @@
 // Pandorical as a subproject in ../pandorical, so a build beside a running test rewrites the jar and
 // classes its game is reading, and the game crashes on "invalid LOC header" later, looking like a
 // broken mod. mc-test, mc-smoke, mc-build and mc-siblings take the lock themselves (bin/mc-suite-lock);
-// this takes the same one for a plain ./gradlew, which once crashed a 36-minute run.
+// this takes the first line for a plain ./gradlew, which once crashed a 36-minute run.
 //
 // Inside a run that holds it (MC_SUITE_LOCKED set) it passes through. The lock is flock(1)'s, held by
 // a child process until the build ends, since a JVM's own file locks are fcntl's and never meet it.
@@ -18,6 +18,17 @@ abstract class McSuiteLock implements BuildService<BuildServiceParameters.None>,
 			holder.waitFor()
 		}
 	}
+}
+
+// Under a job that holds a line, each build claims the Pandorical folder it writes, so the second line
+// (see mc-suite-lock) can never be building the same one. The job keeps the folder until it ends.
+if (System.getenv('MC_SUITE_LOCKED')) {
+	def beside = new File(gradle.startParameter.currentDir, '../pandorical')
+	def folder = beside.directory ? beside : gradle.startParameter.currentDir
+	def tool = System.getenv('MC_SUITE_LOCK_TOOL') ?: "${System.getProperty('user.home')}/.dotfiles/bin/mc-suite-lock"
+	def claim = new ProcessBuilder(tool, '--folder', folder.path).redirectErrorStream(true).start()
+	claim.inputStream.eachLine { println it }
+	if (claim.waitFor() != 0) throw new GradleException("the suite's second line does not hold ${folder.canonicalPath} for this job: see mc-suite-lock")
 }
 
 def suite = new File(System.getenv('MINECRAFT_SUITE') ?: "${System.getProperty('user.home')}/Projects/minecraft").canonicalPath
