@@ -11,7 +11,6 @@
 # Compiles only the dependents' files that name the mod's packages: about a minute, five for Pandorical.
 # Exit status: dependents that would not compile, or 2 with nothing checked.
 set -uo pipefail
-here=$(dirname "$(readlink -f "$0")")
 suite=${MC_SUITE:-$HOME/Projects/minecraft}; mods=${MC_SERVER_MODS:-$HOME/minecraft-server/mods}
 die() { echo "mc-dependents: $*" >&2; exit 2; }
 mod=${1:-}; [ -n "$mod" ] && [ -d "$suite/$mod/.git" ] || die "usage: mc-dependents <mod> [--at <checkout>] [--with <mod>=<checkout>]..."
@@ -22,7 +21,6 @@ while [ $# -gt 0 ]; do case $1 in
 	*) die "unknown argument $1" ;;
 esac; shift 2; done
 cd "$suite" || exit 2
-. "$here/mc-suite-lock"
 
 version=$(sed -n 's/^mod_version *= *//p' "$at/gradle.properties" | tr -d '[:space:]')
 jar_of() { ls "$1"/build/libs/*-"$2".jar 2>/dev/null | grep -vE -- '-(sources|dev|testsupport|gametest)\.jar$' | head -1; }
@@ -30,6 +28,9 @@ new=$(jar_of "$at" "$version"); [ -n "$new" ] || die "$mod $version is not built
 [ -z "$(find "$at/src/main" "$at/src/client" -newer "$new" -name '*.java' -print -quit 2>/dev/null)" ] || die "$new is older than its source: build it again"
 id=$(unzip -p "$new" fabric.mod.json | jq -r .id)
 work=$(mktemp -d); trap '/bin/rm -r -- "${work:?}"' EXIT
+# A copy of its own, so a build beside this one can go on writing: nothing here needs a turn in the suite's line.
+cp "$new" "$work/new.jar" && unzip -tqq "$work/new.jar" 2> /dev/null || die "$new was being written: run this again"
+new=$work/new.jar
 mkdir "$work/fabric"; old=""; others=()
 for jar in "$mods"/*.jar; do
 	case $(basename "$jar") in fabric-api-*) unzip -qoj "$jar" 'META-INF/jars/*' -d "$work/fabric" ;; esac
