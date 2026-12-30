@@ -56,7 +56,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = --status ]; then
 	for line in 1 2; do
 		file=$mc_run/mc-suite.lock
 		[ $line = 1 ] || file=$mc_run/mc-suite-2.lock
-		if [ ! -e "$file" ] || flock -n "$file" true; then echo "line $line: free"; else echo "line $line: $(cat "$file.holder" 2> /dev/null || echo held)"; fi
+		if [ ! -e "$file" ] || flock -n "$file" true; then echo "line $line: free"; else
+			pid= since= what=
+			if [ -r "$file.holder" ]; then read -r pid since what < "$file.holder"; fi
+			if [ -n "${pid:-}" ] && kill -0 "$pid" 2> /dev/null; then echo "line $line: held $((($(date +%s) - since) / 60)) min by $pid: $what"; else echo "line $line: held"; fi
+		fi
 	done
 	for p in $(pgrep -x flock); do
 		[ "$(readlink "/proc/$p/fd/9" 2> /dev/null)" = "$mc_run/mc-suite.lock" ] || continue
@@ -129,7 +133,7 @@ mc_stop() {
 # Runs the command in the second line. Comes back only when the server needs the machine.
 mc_second_run() {
 	local fd job
-	echo "pid $$ since $(date +%T): $*" | cut -c1-300 > "$mc_run/mc-suite-2.lock.holder"
+	echo "$$ $(date +%s) $PWD: $*" | cut -c1-300 > "$mc_run/mc-suite-2.lock.holder"
 	mc_log 2 "$@"
 	mc_say "running in the second line"
 	(
@@ -201,7 +205,7 @@ if [ -z "${MC_SUITE_LOCKED:-}" ]; then
 		mc_say "only $free MB free, and a build needs ${MC_MIN_FREE_MB:-3000}; make room first (rm here only moves things to the trash)"
 		exit 1
 	fi
-	echo "pid $$ since $(date +%T): $0 $*" | cut -c1-300 > "$mc_run/mc-suite.lock.holder"
+	echo "$$ $(date +%s) $PWD: $0 $*" | cut -c1-300 > "$mc_run/mc-suite.lock.holder"
 	mc_log 1 "$0" "$@"
 	export MC_SUITE_LOCKED=$$
 fi
