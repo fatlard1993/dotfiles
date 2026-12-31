@@ -141,11 +141,38 @@ gradle() {
 	return $rc
 }
 
+# A clean exit says nothing threw, not that anything ran. This little mod logs a line for each client
+# test as it ends, and a mod is green only when every test it lists has one. Without the jar a run is
+# judged by its exit alone, and says so.
+CLOCK="${MC_TEST_CLOCK:-$HOME/work/test-times/test-times.jar}"
+[[ -f "$CLOCK" ]] || { echo "warning: no $CLOCK, so a test that never ran would not be noticed" >&2; CLOCK=""; }
+
+# The tests a mod lists that these logs never saw end, by class name; nothing when all of them did.
+unseen() {
+	[[ -n "$CLOCK" ]] || return 0
+	python3 -I - "$SUITE/$1/src/gametest/resources/fabric.mod.json" "${@:2}" <<'PY'
+import json, re, sys
+try:
+	entrypoints = json.load(open(sys.argv[1])).get("entrypoints", {})
+except (OSError, ValueError):
+	print("(its test manifest cannot be read)"); sys.exit()
+ran = set()
+for path in sys.argv[2:]:
+	try:
+		ran.update(re.findall(r"\[testtimes\] \d+ ms (?:ok|threw) ([\w.$]+)", open(path, errors="replace").read()))
+	except OSError:
+		pass
+# A method reference is run by a class made for it, whose name says nothing.
+listed = [t for t in entrypoints.get("fabric-client-gametest", []) if "::" not in t]
+print(*[t.split(".")[-1] for t in listed if t not in ran] or ([] if listed else ["(it lists no client test)"]))
+PY
+}
+
 # The lines of a client log that say why it failed. Every client on this box logs the same
 # harmless exceptions on the way up (no GLX visual for the first backend tried, no text-to-speech
 # library, no Realms or Mojang login), so those are left out or they are all a report shows.
 cause() {
-	grep -E "AssertionError|Exception|has crashed|Client gametests failed|^Timed out" "$1" 2> /dev/null |
+	grep -E "AssertionError|Exception|has crashed|Client gametests failed|^Timed out|^Not counted" "$1" 2> /dev/null |
 		grep -vE "GLX visual|BackendCreation|flite|Narrator|authlib|Realms|SignedJWT|MinecraftClientHttp" |
 		head -3
 }
@@ -519,6 +546,8 @@ while todo:
             todo.append(folder / jar.name)
             print(f"      {name} added to the shared client: a mod in it depends on it")
 PY
+	[[ -n "$CLOCK" ]] && cp "$CLOCK" "$dir/"
+	local missed
 	local -a left=()
 	for mod in "${mods[@]}"; do [[ -n "${test_of[$mod]:-}" ]] && left+=("$mod"); done
 	local round=0 log="$SUITE/$HOST/build/run/clientGameTest/logs/latest.log"
@@ -549,6 +578,9 @@ PY
 				if [[ " ${failed[*]} " == *" ${test_of[$m]} "* ]]; then
 					echo "      $m failed in the shared client; it runs alone after"
 					suspects+=("$m")
+				elif missed=$(unseen "$m" "$logs/shared.$round.log" "$log"); [[ -n "$missed" ]]; then
+					echo "      $m was not seen to run in the shared client ($missed); it runs alone after"
+					alone+=("$m")
 				else
 					result[$m]=PASS; note[$m]="in the shared client"; echo "PASS  $m"
 				fi
@@ -571,7 +603,13 @@ PY
 		local p
 		for p in "${passed[@]}"; do
 			m="${mod_of_test[$p]:-}"
-			[[ -n "$m" ]] && { result[$m]=PASS; note[$m]="in the shared client"; echo "PASS  $m"; }
+			[[ -n "$m" ]] || continue
+			if missed=$(unseen "$m" "$logs/shared.$round.log" "$log"); [[ -n "$missed" ]]; then
+				echo "      $m was not seen to run in the shared client ($missed); it runs alone after"
+				alone+=("$m"); result[$m]=UNSEEN
+			else
+				result[$m]=PASS; note[$m]="in the shared client"; echo "PASS  $m"
+			fi
 		done
 		local blamed=""
 		case "$culprit" in
@@ -770,18 +808,30 @@ one() {
 	local mod="$1"
 	local task=:runClientGameTest
 	[[ "$(kind "$mod")" == server ]] && task=:runGameTest
-	local minutes
+	local minutes missed=""
+	local -a clock=()
 	minutes=$(minutes_of "$mod")
-	GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" $task -Ptest.level="$level" > "$logs/$mod.log" 2>&1
+	[[ -n "$CLOCK" && $task == :runClientGameTest ]] && clock=(-Ptest.addMods="$CLOCK")
+	GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" $task -Ptest.level="$level" "${clock[@]}" > "$logs/$mod.log" 2>&1
 	case $? in
-		0) echo "PASS  $mod" ;;
+		0)
+			if [[ $task == :runGameTest ]]; then
+				grep -qE "All [1-9][0-9]* required tests passed" "$logs/$mod.log" || missed="any server test"
+			else
+				missed=$(unseen "$mod" "$logs/$mod.log")
+			fi
+			if [[ -n "$missed" ]]; then
+				echo "Not counted: the game ended well but was not seen to run $missed" >> "$logs/$mod.log"; echo "FAIL  $mod"
+			else
+				echo "PASS  $mod"
+			fi ;;
 		# timeout's own exit: a run that hangs logs no exception, so the report says so instead.
 		124) echo "Timed out: still running after the $minutes-minute limit" >> "$logs/$mod.log"; echo "FAIL  $mod" ;;
 		*) echo "FAIL  $mod" ;;
 	esac
 }
-export -f one gradle kind minutes_of
-export level logs MARKER SUITE
+export -f one gradle kind minutes_of unseen
+export level logs MARKER SUITE CLOCK
 
 # The shared client needs Pandorical's test kit to forward the mods folder and the filter to the game.
 if ((! each)) && ! grep -q 'test.addMods' "$HOST/gametest.gradle"; then
