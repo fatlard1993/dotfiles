@@ -5,7 +5,7 @@
 #                              failed there run again on its own
 #   mc-test --full             the thorough run, the same way
 #   mc-test a b c              those mods' tests together in one client, and those with server
-#                              tests together in one server (one mod: just its own run)
+#                              tests together in one server (one mod: just its own run, both kinds)
 #   mc-test --each             today's way: one client per mod
 #   mc-test -j 2               two per-mod runs at a time (default 1)
 #
@@ -32,8 +32,10 @@
 # runs them together - but a different one to go and look for.
 #
 # Server gametests. A mod whose test manifest lists "fabric-gametest" tests runs them on a headless
-# server, not in the client (any "fabric-client-gametest" it lists beside them are its pictures,
-# which this never runs). They share one server the way the rest share a client: each guest's jar
+# server, not in the client. Any "fabric-client-gametest" it lists beside them run after, in a client
+# of the mod's own: some are only its pictures, but area-rewind's and web-map's check behaviour
+# nothing else does, and one kind seen to run says nothing of the other. So such a mod is green only
+# when both were. The server tests share one server the way the rest share a client: each guest's jar
 # and a jar of its test classes go in a folder passed as fabric.addMods to one server mod's own
 # runGameTest, the host. A server, unlike the client, runs every test whatever fails and names each
 # in a JUnit-style report (fabric-api.gametest.report-file), so whose test failed is read from that,
@@ -146,6 +148,12 @@ gradle() {
 # judged by its exit alone, and says so.
 CLOCK="${MC_TEST_CLOCK:-$HOME/work/test-times/test-times.jar}"
 [[ -f "$CLOCK" ]] || { echo "warning: no $CLOCK, so a test that never ran would not be noticed" >&2; CLOCK=""; }
+# A mod that sets up its own test game (area-rewind) never hands that game -Ptest.addMods.
+cat > "$logs/clock.gradle" <<'GRADLE'
+gradle.rootProject { p -> p.afterEvaluate { p.tasks.matching { it.name == "runClientGameTest" }.configureEach {
+	if (p.hasProperty("test.addMods")) systemProperty("fabric.addMods", p.property("test.addMods"))
+} } }
+GRADLE
 
 # The tests a mod lists that these logs never saw end, by class name; nothing when all of them did.
 unseen() {
@@ -172,8 +180,12 @@ PY
 # harmless exceptions on the way up (no GLX visual for the first backend tried, no text-to-speech
 # library, no Realms or Mojang login), so those are left out or they are all a report shows.
 cause() {
-	grep -E "AssertionError|Exception|has crashed|Client gametests failed|^Timed out|^Not counted" "$1" 2> /dev/null |
-		grep -vE "GLX visual|BackendCreation|flite|Narrator|authlib|Realms|SignedJWT|MinecraftClientHttp" |
+	# mc-test's own verdict is the reason when there is one: anything thrown before it did not stop the run.
+	grep -E "^Timed out|^Not counted" "$1" 2> /dev/null && return
+	# What a client test threw follows this line; the exceptions before it are the game's own, harmless ones.
+	sed -n '/Client gametests failed with an exception/,$p' "$1" 2> /dev/null | grep -m 3 -E "^(Caused by: )?[A-Za-z_.$]+(Error|Exception)\b" && return
+	grep -E "AssertionError|Exception|has crashed|Client gametests failed" "$1" 2> /dev/null |
+		grep -vE "GLX visual|BackendCreation|flite|server\.properties|Narrator|authlib|Realms|SignedJWT|MinecraftClientHttp" |
 		head -3
 }
 
@@ -646,7 +658,7 @@ PY
 	suspects+=("${left[@]}")
 }
 
-# Which kind of gametests a mod has: "server" when its test manifest lists any fabric-gametest
+# Which kinds of gametests a mod has: "both", or "server" when its test manifest lists only fabric-gametest
 # tests (its fabric-client-gametest ones, if any, are then pictures), "client" otherwise. Read
 # from the source manifest, so it is known before anything is built.
 kind() {
@@ -656,7 +668,8 @@ try:
 	entrypoints = json.load(open(sys.argv[1])).get("entrypoints", {})
 except (OSError, ValueError):
 	entrypoints = {}
-print("server" if entrypoints.get("fabric-gametest") else "client")
+server, client = entrypoints.get("fabric-gametest"), entrypoints.get("fabric-client-gametest")
+print("both" if server and client else "server" if server else "client")
 PY
 }
 
@@ -779,7 +792,8 @@ shared_server() {
 		[[ -z "$mod" ]] && continue
 		reported[$mod]=1
 		if [[ "$verdict" == pass ]]; then
-			result[$mod]=PASS; note[$mod]="in the shared server"; echo "PASS  $mod"
+			result[$mod]=PASS; note[$mod]="in the shared server"
+			if [[ "$(kind "$mod")" == both ]]; then echo "      $mod passed in the shared server; its client tests run after"; else echo "PASS  $mod"; fi
 		else
 			echo "      $mod failed in the shared server ($rest); it runs alone after"
 			suspects+=("$mod")
@@ -801,25 +815,38 @@ minutes_of() {
 	echo "${m:-20}"
 }
 
-# One mod in a game of its own, as mc-test always did: a client, or for a mod with server tests a
-# headless server (Loom makes runClientGameTest only when client gametests are enabled, and a server
-# mod's client tests are pictures, which this never runs).
+# One mod in a game of its own, as mc-test always did: a client, a headless server for server tests,
+# or one after the other for a mod with both. "<mod>:client" is the client half alone, for a mod whose
+# server tests already passed in the shared server.
 one() {
-	local mod="$1"
-	local task=:runClientGameTest
-	[[ "$(kind "$mod")" == server ]] && task=:runGameTest
-	local minutes missed=""
-	local -a clock=()
+	local mod="${1%:client}"
+	local kinds minutes missed="" code=0 half
+	local -a clock halves
+	kinds=$(kind "$mod")
+	case "$1/$kinds" in
+		*:client/* | */client) halves=(client) ;;
+		*/server) halves=(server) ;;
+		*) halves=(server client) ;;
+	esac
 	minutes=$(minutes_of "$mod")
-	[[ -n "$CLOCK" && $task == :runClientGameTest ]] && clock=(-Ptest.addMods="$CLOCK")
-	GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" $task -Ptest.level="$level" "${clock[@]}" > "$logs/$mod.log" 2>&1
-	case $? in
+	: > "$logs/$mod.log"
+	for half in "${halves[@]}"; do
+		clock=()
+		if [[ $half == server ]]; then
+			GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" :runGameTest -Ptest.level="$level" > "$logs/$mod.half.log" 2>&1
+			code=$?
+			((code == 0)) && ! grep -qE "All [1-9][0-9]* required tests passed" "$logs/$mod.half.log" && missed="any server test"
+		else
+			[[ -n "$CLOCK" ]] && clock=(-Ptest.addMods="$CLOCK" -I "$logs/clock.gradle")
+			GRADLE_TIMEOUT=$((60 * minutes)) gradle "$mod" :runClientGameTest -Ptest.level="$level" "${clock[@]}" > "$logs/$mod.half.log" 2>&1
+			code=$?
+			((code == 0)) && missed=$(unseen "$mod" "$logs/$mod.half.log")
+		fi
+		cat "$logs/$mod.half.log" >> "$logs/$mod.log"; rm -f "$logs/$mod.half.log"
+		[[ $code -ne 0 || -n "$missed" ]] && break
+	done
+	case $code in
 		0)
-			if [[ $task == :runGameTest ]]; then
-				grep -qE "All [1-9][0-9]* required tests passed" "$logs/$mod.log" || missed="any server test"
-			else
-				missed=$(unseen "$mod" "$logs/$mod.log")
-			fi
 			if [[ -n "$missed" ]]; then
 				echo "Not counted: the game ended well but was not seen to run $missed" >> "$logs/$mod.log"; echo "FAIL  $mod"
 			else
@@ -852,7 +879,7 @@ else
 	together=()
 	servers=()
 	for mod in "${targets[@]}"; do
-		if [[ "$(kind "$mod")" == server ]]; then
+		if [[ "$(kind "$mod")" != client ]]; then
 			why=$(server_alone "$mod")
 			if [[ -n "$why" ]] || ((! share_servers)); then
 				[[ -n "$why" ]] && echo "      $mod runs alone: $why"
@@ -867,6 +894,11 @@ else
 		fi
 	done
 	((${#servers[@]})) && shared_server "${servers[@]}"
+	# Half their verdict: failed until the client half, still to come, has passed too.
+	for mod in "${servers[@]}"; do
+		[[ "${result[$mod]:-}" == PASS && "$(kind "$mod")" == both ]] || continue
+		result[$mod]=FAIL; note[$mod]="its client tests never ran"; alone+=("$mod:client")
+	done
 	((${#together[@]})) && shared "${together[@]}"
 fi
 
@@ -882,7 +914,7 @@ if ((${#runs[@]} > 0)); then
 				result[$mod]=FAIL; echo "FAIL  $mod (alone too)"
 			fi
 		else
-			result[$mod]=$verdict; echo "$verdict  $mod"
+			result[$mod]=$verdict; unset "note[$mod]"; echo "$verdict  $mod"
 		fi
 	done < <(printf '%s\n' "${runs[@]}" | xargs -P "$jobs" -I{} bash -c 'one "$@"' _ {})
 fi
